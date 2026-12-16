@@ -1,0 +1,28 @@
+{
+  "name": "clinic-agent",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "db:up": "docker compose up -d --wait",
+    "db:migrate": "pnpm --filter @clinic-agent/api db:migrate",
+    "db:seed": "pnpm --filter @clinic-agent/api db:seed",
+    "dev:api": "pnpm --filter @clinic-agent/api dev"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
