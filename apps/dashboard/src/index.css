@@ -1,0 +1,26 @@
+@import '@fontsource/atkinson-hyperlegible/latin-400.css';
+@import '@fontsource/atkinson-hyperlegible/latin-700.css';
+@import 'tailwindcss';
+
+/* Same tokens as the patient-facing chat (apps/agent/web), so both read as one clinic. */
+@theme {
+  --font-sans: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --color-ink: #1f3a5f;
+  --color-paper: #f7fafb;
+  --color-mist: #d6e2ea;
+  --color-slate: #5b7083;
+  --color-sun: #f2c14e;
+  /* Chart slots, validated for color-vision deficiencies (dataviz default slots 1-3 + a context gray). */
+  --color-confirmed: #257de0;
+  --color-rescheduled: #f47230;
+  --color-canceled: #00b894;
+  --color-unanswered: #c4ccd3;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
