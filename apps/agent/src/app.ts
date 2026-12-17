@@ -8,6 +8,7 @@ import { respond, type AgentDeps } from './agent.js';
 // shortcut: no auth or rate limiting on /chat; add both before exposing it publicly (Milestone 4 deploy).
 const MAX_MESSAGES = 60;
 const MAX_BODY_BYTES = 256 * 1024;
+const TURN_TIMEOUT_MS = 90_000; // a stuck provider ends the turn with an error instead of "typing" forever
 
 export function buildApp(deps: AgentDeps) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test', bodyLimit: MAX_BODY_BYTES });
@@ -26,7 +27,7 @@ export function buildApp(deps: AgentDeps) {
 
     const abort = new AbortController();
     reply.raw.on('close', () => abort.abort());
-    const result = await respond(deps, messages, abort.signal);
+    const result = await respond(deps, messages, AbortSignal.any([abort.signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]));
 
     reply.hijack();
     await pipeUIMessageStreamToResponse({

@@ -1,4 +1,5 @@
 import { anthropic } from '@ai-sdk/anthropic';
+import { google } from '@ai-sdk/google';
 import { createMCPClient } from '@ai-sdk/mcp';
 import { openai } from '@ai-sdk/openai';
 import { createServer, type ScheduleProvider } from '@clinic-agent/mcp-server';
@@ -9,7 +10,14 @@ import { env } from './env.js';
 import { buildInstructions } from './prompt.js';
 
 export function defaultModel(): LanguageModel {
-  return env.provider === 'anthropic' ? anthropic(env.model) : openai(env.model);
+  switch (env.provider) {
+    case 'anthropic':
+      return anthropic(env.model);
+    case 'openai':
+      return openai(env.model);
+    case 'google':
+      return google(env.model);
+  }
 }
 
 /**
