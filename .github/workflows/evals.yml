@@ -1,0 +1,54 @@
+name: Agent evals
+
+# Runs the YAML cases in packages/evals against a real LLM. Not on every push: it costs quota and LLM answers vary.
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: LLM provider (needs the matching API key secret)
+        type: choice
+        options: [google, anthropic, openai]
+        default: google
+  schedule:
+    - cron: '0 6 * * *' # 03:00 in São Paulo
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: clinic
+          POSTGRES_PASSWORD: clinic
+          POSTGRES_DB: clinic
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U clinic -d clinic"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://clinic:clinic@localhost:5432/clinic
+      LLM_PROVIDER: ${{ inputs.provider || 'google' }}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm db:migrate && pnpm db:seed
+      - name: Start the clinic API
+        run: |
+          pnpm --filter @clinic-agent/api start > api.log 2>&1 &
+          for i in $(seq 30); do curl -sf localhost:3333/health && exit 0; sleep 1; done
+          cat api.log; exit 1
+      - run: pnpm --filter @clinic-agent/evals eval

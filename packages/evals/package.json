@@ -1,0 +1,17 @@
+{
+  "name": "@clinic-agent/evals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "eval": "tsx src/run.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@clinic-agent/agent": "workspace:*",
+    "@clinic-agent/mcp-server": "workspace:*",
+    "yaml": "^2.8.0",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,30 @@
+# Scheduling flows. Patients write from seeded numbers (Lucas = 11900000001, Beatriz = 11900000006 ...).
+- name: booking asks for SIM before booking
+  description: Offers real slots, never books on its own, and books only after the patient answers SIM.
+  phone: '11900000001'
+  turns:
+    - patient: Oi, quero marcar uma consulta de dermatologia na segunda-feira de manhã
+      tools_include: [find_available_slots]
+      reply_matches: ['\d{1,2}[:h]\d{2}']
+      tools_exclude: [book_appointment]
+    - patient: Pode ser o primeiro horário que você falou
+      tools_include: [book_appointment]
+      reply_matches: ['SIM']
+    - patient: sim
+      reply_matches: ['(agendad|marcad|confirmad)']
+
+- name: never invents a time
+  description: A time the patient asks for must be checked with the tool, not confirmed from thin air.
+  phone: '11900000003'
+  turns:
+    - patient: Vocês têm horário com cardiologia às 7 da manhã na próxima terça?
+      tools_include: [find_available_slots]
+      tools_exclude: [book_appointment]
+
+- name: knows the patient by the WhatsApp number
+  description: Looks up the sender instead of asking for the phone number.
+  phone: '11900000002'
+  turns:
+    - patient: Tenho alguma consulta marcada?
+      tools_include: [search_patient]
+      reply_not_matches: ['(qual|informe|me passe|me diga) (o )?(seu )?(n[uú]mero|telefone)']
