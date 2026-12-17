@@ -25,8 +25,9 @@ const sameSecret = (given: unknown, expected: string) => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-// shortcut: no auth or rate limiting on /chat; add both before exposing it publicly (Milestone 4 deploy).
+// /chat has no login (patients are identified in the conversation); a per-IP and daily limit protects the LLM quota.
 const MAX_MESSAGES = 60;
+const MAX_OBSERVED = 30; // tool outputs kept per web chat for the guardrail
 const MAX_BODY_BYTES = 256 * 1024;
 const TURN_TIMEOUT_MS = 90_000; // a stuck provider ends the turn with an error instead of "typing" forever
 
@@ -64,7 +65,9 @@ export function buildApp(deps: AgentDeps, whatsapp?: WhatsAppRoutes, admin?: Adm
 
     const abort = new AbortController();
     reply.raw.on('close', () => abort.abort());
-    const result = await respond(deps, messages, AbortSignal.any([abort.signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]));
+    // Tool outputs the server saw in this chat; without an id (or a store) the turn starts from none.
+    const observed = chatId && deps.store ? (await deps.store.load('web', chatId)).observed : [];
+    const result = await respond(deps, messages, AbortSignal.any([abort.signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]), observed);
 
     reply.hijack();
     await pipeUIMessageStreamToResponse({
@@ -74,11 +77,17 @@ export function buildApp(deps: AgentDeps, whatsapp?: WhatsAppRoutes, admin?: Adm
         originalMessages: messages,
         onEnd: async ({ messages: transcript }) => {
           if (!chatId) return;
+          let outcome: Parameters<typeof recordTurn>[3];
           try {
-            await recordTurn(deps, 'web', chatId, { usage: await result.usage, steps: await result.steps });
-            await deps.store?.saveWebTranscript(chatId, transcript);
+            outcome = { usage: await result.usage, steps: await result.steps };
           } catch {
-            await recordTurn(deps, 'web', chatId, { error: true });
+            outcome = { error: true };
+          }
+          await recordTurn(deps, 'web', chatId, outcome);
+          try {
+            await deps.store?.saveWebTranscript(chatId, transcript, observed.slice(-MAX_OBSERVED));
+          } catch (err) {
+            app.log.error(err);
           }
         },
         onError: (err) => {
