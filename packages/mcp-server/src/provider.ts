@@ -49,6 +49,16 @@ export interface ScheduleProvider {
 }
 
 /** A business error the provider reports (e.g. `slot_unavailable`); the agent can explain it to the patient. */
+/** An appointment due for its D-1 reminder, with the phone to send it to. */
+export type DueReminder = Appointment & { patient: { id: number; name: string; phone: string } };
+
+/** What the reminder job needs from the schedule; kept apart from ScheduleProvider because no MCP tool uses it. */
+export interface ReminderSource {
+  dueReminders(date: string): Promise<DueReminder[]>;
+  /** Marks the reminder sent; rejects with ProviderError("reminder_already_sent") if another run got there first. */
+  claimReminder(appointmentId: number): Promise<Appointment>;
+}
+
 export class ProviderError extends Error {
   constructor(
     readonly code: string,
@@ -59,7 +69,7 @@ export class ProviderError extends Error {
 }
 
 /** Talks to the fictitious clinic REST API in apps/api. */
-export class HttpScheduleProvider implements ScheduleProvider {
+export class HttpScheduleProvider implements ScheduleProvider, ReminderSource {
   constructor(
     private readonly baseUrl: string,
     private readonly fetchFn: typeof fetch = fetch,
@@ -104,5 +114,11 @@ export class HttpScheduleProvider implements ScheduleProvider {
   }
   confirmAppointment(appointmentId: number) {
     return this.request<Appointment>('POST', `/appointments/${appointmentId}/confirm`);
+  }
+  async dueReminders(date: string) {
+    return (await this.request<{ appointments: DueReminder[] }>('GET', '/reminders/due', { date })).appointments;
+  }
+  async claimReminder(appointmentId: number) {
+    return this.request<Appointment>('POST', `/appointments/${appointmentId}/reminder`);
   }
 }

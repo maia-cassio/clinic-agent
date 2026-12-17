@@ -188,6 +188,16 @@ describe('HttpScheduleProvider', () => {
     expect(init).toMatchObject({ method: 'POST', body: '{"slotId":50}' });
   });
 
+  it('reads due reminders and claims one', async () => {
+    const due = { ...appointment, patient: { ...appointment.patient, phone: '+5511900000001' } };
+    const list = withFetch(Response.json({ appointments: [due] }));
+    expect(await list.provider.dueReminders('2026-12-18')).toEqual([due]);
+    expect(String(list.fetchFn.mock.calls[0]![0])).toBe('http://api.test/reminders/due?date=2026-12-18');
+    const claim = withFetch(Response.json(appointment));
+    await claim.provider.claimReminder(7);
+    expect(String(claim.fetchFn.mock.calls[0]![0])).toBe('http://api.test/appointments/7/reminder');
+  });
+
   it('turns API error bodies into ProviderError with the API code', async () => {
     const { provider } = withFetch(Response.json({ error: 'invalid_status', message: 'Appointment 7 is canceled' }, { status: 409 }));
     await expect(provider.cancelAppointment(7)).rejects.toMatchObject({ code: 'invalid_status', message: 'Appointment 7 is canceled' });
