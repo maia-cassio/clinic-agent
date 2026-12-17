@@ -69,8 +69,8 @@ pnpm test                 # API tests reseed the database
 ```
 
 Open http://localhost:3000 and try *"Quero marcar uma consulta com a dermatologia amanhã. Meu telefone é
-(11) 90000-0001"*. Seeded patients use phones `(11) 90000-0001` to `(11) 90000-0020`; any other number is treated
-as a first visit.
+(11) 90000-0001 e nasci em 01/01/1960"*. Seeded patients use phones `(11) 90000-0001` to `(11) 90000-0020`
+(birth dates in [`seed.ts`](apps/api/src/db/seed.ts)); any other number is treated as a first visit.
 
 For hot reload of the web chat, run `pnpm dev:web` too and open http://localhost:5173.
 

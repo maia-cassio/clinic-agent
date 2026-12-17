@@ -138,7 +138,7 @@ function Welcome({ onPick }: { onPick: (text: string) => void }) {
   return (
     <div className="pt-6">
       <p className="text-2xl leading-snug font-bold">Olá! Posso marcar, remarcar, cancelar ou confirmar sua consulta.</p>
-      <p className="mt-2 text-slate">Para começar, me diga o que precisa. Vou pedir seu telefone para encontrar seu cadastro.</p>
+      <p className="mt-2 text-slate">Para começar, me diga o que precisa. Vou pedir seu telefone e sua data de nascimento para encontrar seu cadastro.</p>
       <div className="mt-6 flex flex-wrap gap-2">
         {SUGGESTIONS.map((s) => (
           <button
