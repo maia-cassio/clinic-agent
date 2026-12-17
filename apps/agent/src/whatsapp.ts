@@ -12,7 +12,23 @@ export interface WhatsAppDeps extends AgentDeps {
 export const CHANNEL = 'whatsapp';
 const CONFIRM_HINT = 'Responda SIM para confirmar ou NÃO para voltar.';
 const ERROR_REPLY = 'Desculpe, tive um problema técnico. Pode mandar sua mensagem de novo em instantes?';
-const YES = /^(sim|s|ss|isso|confirmo|confirmar|confirma|pode|pode sim|ok|okay|claro|com certeza)\b/i;
+/** Replies that, on their own, approve a pending change. */
+const YES_REPLIES = new Set([
+  'sim', 's', 'ss', 'sim sim', 'isso', 'isso mesmo', 'confirmo', 'confirmar', 'confirma', 'confirmado', 'pode', 'pode sim',
+  'pode confirmar', 'pode ser', 'ok', 'okay', 'claro', 'claro que sim', 'com certeza', 'certo', 'perfeito', 'fechado', 'beleza',
+]);
+/** Words that turn a "sim, ..." into something else ("sim, mas prefiro outro dia"). */
+const NOT_A_YES = new Set(['não', 'nao', 'mas', 'porém', 'porem', 'prefiro', 'outro', 'outra', 'remarcar', 'cancelar', 'trocar', 'mudar']);
+
+/**
+ * Whether a reply approves the pending change. Only the whole message counts ("pode ser às 10h?" or "sábado é melhor"
+ * are not a yes), plus a "sim, ..." that adds no objection ("sim, pode marcar").
+ */
+export function isYes(text: string): boolean {
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (YES_REPLIES.has(words.join(' '))) return true;
+  return words[0] === 'sim' && words.length <= 6 && !words.some((w) => NOT_A_YES.has(w));
+}
 const NO_ONLY = /^(n[aã]o|n|nao quero|voltar|cancelar isso)[.!\s]*$/i;
 const MAX_HISTORY = 40; // messages sent to the model; older ones are dropped at a user-message boundary
 const TURN_TIMEOUT_MS = 90_000;
@@ -75,9 +91,9 @@ export function handleWhatsAppMessage(deps: WhatsAppDeps, msg: InboundMessage) {
       pending.length === 0 &&
       history.at(-1)?.role === 'assistant' &&
       typeof (observed.at(-1) as { reminderFor?: unknown } | undefined)?.reminderFor === 'number' &&
-      YES.test(text);
+      isYes(text);
 
-    if (pending.length > 0 && YES.test(text)) {
+    if (pending.length > 0 && isYes(text)) {
       // The SDK runs the approved tool calls before asking the model anything.
       messages.push({
         role: 'tool',
