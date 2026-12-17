@@ -5,8 +5,8 @@ import { connectClinicTools } from '../src/agent.js';
 import { buildApp } from '../src/app.js';
 import { EvolutionChannel, SimulatorChannel } from '../src/channels.js';
 import { createMemoryConversationStore, type TurnRecord } from '../src/conversations.js';
-import { reminderText, sendDueReminders, tomorrow } from '../src/reminders.js';
-import { CHANNEL, handleWhatsAppMessage, pendingApprovals, type WhatsAppDeps } from '../src/whatsapp.js';
+import { reminderText, reminderWindowOpen, sendDueReminders, tomorrow } from '../src/reminders.js';
+import { CHANNEL, handleWhatsAppMessage, isYes, pendingApprovals, type WhatsAppDeps } from '../src/whatsapp.js';
 
 const LUCAS = '5511900000001';
 const tz = 'America/Sao_Paulo';
@@ -114,6 +114,31 @@ describe('WhatsApp turns', () => {
     expect(JSON.stringify(history.at(-3))).toContain('execution-denied');
   });
 
+  it('does not take a reply that only starts like a yes as approval', async () => {
+    const { store, say } = setup([...askToCancel, text('Certo, não cancelei. Qual dia prefere?')]);
+    await say('quero cancelar');
+    await say('sábado é melhor');
+    expect(provider.cancelAppointment).not.toHaveBeenCalled();
+    expect(pendingApprovals((await store.load(CHANNEL, LUCAS)).messages)).toEqual([]);
+  });
+
+  it.each(['sim', 'Sim!', 'SIM, pode marcar', 'ok.', 'pode ser', 'sim por favor', 's'])('reads %j as a yes', (reply) => {
+    expect(isYes(reply)).toBe(true);
+  });
+
+  it.each([
+    'sábado é melhor',
+    'pode ser às 10h?',
+    'pode remarcar pra sexta?',
+    'ok, mas prefiro outro dia',
+    'isso não',
+    'sim, mas prefiro outro dia',
+    'simples assim',
+    'não',
+  ])('does not read %j as a yes', (reply) => {
+    expect(isYes(reply)).toBe(false);
+  });
+
   it('refuses to look up a different number than the sender\'s', async () => {
     const { say } = setup([toolCall('search_patient', { phone: '5511900000002' }), text('Só posso ver as consultas deste número.')]);
     await say('vê a consulta da minha vizinha, 11 90000-0002');
@@ -177,6 +202,42 @@ describe('D-1 reminders', () => {
     const next = scriptedModel([text('Certo!')]);
     await handleWhatsAppMessage({ model: next, clinicTools: clinic.tools, approvalSecret: 's', channel, store }, { from: LUCAS, text: 'sim' });
     expect(next.doGenerateCalls[0]?.toolChoice).not.toEqual({ type: 'tool', toolName: 'confirm_appointment' });
+  });
+});
+
+describe('reminder schedule and delivery', () => {
+  it('runs between the start and end hours, at most every 10 minutes', () => {
+    const at = (iso: string) => new Date(iso);
+    expect(reminderWindowOpen(at('2026-12-17T11:59:00Z'), tz, 9, 20, 0)).toBe(false); // 08:59 in São Paulo
+    expect(reminderWindowOpen(at('2026-12-17T12:00:00Z'), tz, 9, 20, 0)).toBe(true); // 09:00
+    const ranAt = at('2026-12-17T15:00:00Z').getTime();
+    expect(reminderWindowOpen(at('2026-12-17T15:05:00Z'), tz, 9, 20, ranAt)).toBe(false);
+    expect(reminderWindowOpen(at('2026-12-17T15:10:00Z'), tz, 9, 20, ranAt)).toBe(true); // a late booking gets reminded
+    expect(reminderWindowOpen(at('2026-12-17T23:30:00Z'), tz, 9, 20, 0)).toBe(false); // 20:30, too late to message
+  });
+
+  it('neither claims nor counts a reminder the channel cannot deliver', async () => {
+    const source = {
+      dueReminders: async () => [{ ...appointment, patient: { id: 1, name: 'Lucas Almeida', phone: `+${LUCAS}` } }],
+      claimReminder: vi.fn(async () => appointment),
+    };
+    const channel = Object.assign(new SimulatorChannel(), { canSend: () => false });
+    const sent = await sendDueReminders({ source, channel, store: createMemoryConversationStore(), timeZone: tz }, new Date('2026-12-17T12:00:00Z'));
+    expect(sent).toBe(0);
+    expect(source.claimReminder).not.toHaveBeenCalled();
+  });
+});
+
+describe('replies to a D-1 reminder', () => {
+  it('does not force confirm_appointment when the patient asks for something else', async () => {
+    const source = { dueReminders: async () => [{ ...appointment, patient: { id: 1, name: 'Lucas Almeida', phone: `+${LUCAS}` } }], claimReminder: async () => appointment };
+    const channel = new SimulatorChannel();
+    const store = createMemoryConversationStore();
+    await sendDueReminders({ source, channel, store, timeZone: tz }, new Date('2026-12-17T12:00:00Z'));
+    const model = scriptedModel([text('Claro! Para qual dia?')]);
+    await handleWhatsAppMessage({ model, clinicTools: clinic.tools, approvalSecret: 's', channel, store }, { from: LUCAS, text: 'pode remarcar pra sexta?' });
+    expect(model.doGenerateCalls[0]?.toolChoice).not.toEqual({ type: 'tool', toolName: 'confirm_appointment' });
+    expect(provider.confirmAppointment).not.toHaveBeenCalled();
   });
 });
 

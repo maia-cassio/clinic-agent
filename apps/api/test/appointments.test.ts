@@ -56,6 +56,13 @@ describe('GET /patients', () => {
     expect((await call('GET', '/patients?phone=11999999999')).body.patients).toEqual([]);
   });
 
+  it('narrows the search by birth date', async () => {
+    const phone = encodeURIComponent('(11) 90000-0001');
+    expect((await call('GET', `/patients?phone=${phone}&birthDate=1960-01-01`)).body.patients).toHaveLength(1);
+    expect((await call('GET', `/patients?phone=${phone}&birthDate=1999-09-09`)).body.patients).toEqual([]);
+    expect((await call('GET', `/patients?phone=${phone}&birthDate=01/01/1960`)).status).toBe(400);
+  });
+
   it('requires phone or name', async () => {
     expect((await call('GET', '/patients')).status).toBe(400);
   });
@@ -93,6 +100,17 @@ describe('POST /appointments', () => {
 
     const second = await call('POST', '/appointments', { slotId: nextFreeSlot(), patient: { ...patient, phone: '21988880000' } });
     expect(second.body.patient.id).toBe(first.body.patient.id);
+  });
+
+  it('refuses a first-visit booking on a known phone with another birth date, and keeps the slot', async () => {
+    const slotId = nextFreeSlot();
+    const intruder = { name: 'Outra Pessoa', phone: '(11) 90000-0001', birthDate: '1999-09-09' };
+    const { status, body } = await call('POST', '/appointments', { slotId, patient: intruder });
+    expect(status).toBe(409);
+    expect(body.error).toBe('patient_mismatch');
+    expect(await isAvailable(slotId)).toBe(true);
+    const [lucas] = await db.select().from(patients).where(eq(patients.phone, '+5511900000001'));
+    expect(lucas?.name).toBe('Lucas Almeida');
   });
 
   it('does not take the slot when the patient does not exist', async () => {

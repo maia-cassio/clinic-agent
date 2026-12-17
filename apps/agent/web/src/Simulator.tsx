@@ -8,7 +8,7 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { hour: 
  * Development stand-in for WhatsApp: you play the patient on a given number, and the agent answers exactly as it
  * would through the Evolution API. Also triggers the D-1 reminder run on demand.
  */
-export function Simulator() {
+export function Simulator({ embed = false }: { embed?: boolean }) {
   const [phone, setPhone] = useState('(11) 90000-0001');
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
@@ -107,9 +107,11 @@ export function Simulator() {
           </p>
         )}
 
-        <a href="/" className="mt-auto text-sm text-slate underline underline-offset-4 hover:text-ink">
-          Voltar ao chat web
-        </a>
+        {!embed && (
+          <a href="/" className="mt-auto text-sm text-slate underline underline-offset-4 hover:text-ink">
+            Voltar ao chat web
+          </a>
+        )}
       </aside>
 
       <section aria-label={`Conversa com ${phone}`} className="flex min-h-0 flex-col rounded-2xl border border-mist bg-white">

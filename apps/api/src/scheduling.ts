@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, ilike, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, ilike, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Db } from './db/client.js';
 import {
   appointments,
@@ -23,6 +23,16 @@ export class ApiError extends Error {
 }
 
 const ACTIVE = ['scheduled', 'confirmed', 'rescheduled'] as const;
+
+/**
+ * No D-1 reminder for the appointment's current date yet: none sent, or the one sent was for the date it had before
+ * a reschedule (rescheduling updates `updatedAt`, so that reminder is older than the change).
+ */
+const reminderPending = () =>
+  or(
+    isNull(appointments.reminderSentAt),
+    and(eq(appointments.status, 'rescheduled'), lt(appointments.reminderSentAt, appointments.updatedAt)),
+  );
 
 /** Digits only, with Brazil's country code added to local numbers ("(11) 90000-0001" -> "5511900000001"). */
 export function normalizePhone(phone: string): string {
@@ -71,8 +81,9 @@ export async function getAppointment(conn: Conn, id: number): Promise<Appointmen
   return toAppointment(row);
 }
 
-export async function searchPatients(db: Db, q: { phone?: string; name?: string }) {
+export async function searchPatients(db: Db, q: { phone?: string; name?: string; birthDate?: string }) {
   const conds = [];
+  if (q.birthDate) conds.push(eq(patients.birthDate, q.birthDate));
   if (q.phone) conds.push(eq(sql`regexp_replace(${patients.phone}, '\\D', '', 'g')`, normalizePhone(q.phone)));
   if (q.name) conds.push(ilike(patients.name, `%${q.name.replace(/[\\%_]/g, '\\$&')}%`));
 
@@ -147,14 +158,26 @@ export async function bookAppointment(db: Db, input: { slotId: number; patientId
       const [p] = await tx.select({ id: patients.id }).from(patients).where(eq(patients.id, patientId));
       if (!p) throw new ApiError(404, 'patient_not_found', `Patient ${patientId} not found`);
     } else if (input.patient) {
-      // First visit: register the patient, or reuse the record if the phone is already known.
+      // First visit: register the patient. A known phone is reused only for the same person (same birth date),
+      // so nobody books under, or overwrites, another patient's record by typing their number.
       const phone = `+${normalizePhone(input.patient.phone)}`;
-      const [p] = await tx
+      const [created] = await tx
         .insert(patients)
         .values({ ...input.patient, phone })
-        .onConflictDoUpdate({ target: patients.phone, set: { phone } })
+        .onConflictDoNothing({ target: patients.phone })
         .returning({ id: patients.id });
-      patientId = p!.id;
+      if (created) {
+        patientId = created.id;
+      } else {
+        const [known] = await tx
+          .select({ id: patients.id, birthDate: patients.birthDate })
+          .from(patients)
+          .where(eq(patients.phone, phone));
+        if (!known || known.birthDate !== input.patient.birthDate) {
+          throw new ApiError(409, 'patient_mismatch', 'This phone is registered to a patient with another birth date');
+        }
+        patientId = known.id;
+      }
     }
 
     const [a] = await tx.insert(appointments).values({ slotId: input.slotId, patientId: patientId! }).returning({ id: appointments.id });
@@ -196,7 +219,7 @@ export async function confirmAppointment(db: Db, id: number) {
 
 /**
  * Appointments on `date` (clinic time zone) that still need the D-1 reminder: not yet confirmed, canceled or
- * reminded. Includes the patient's phone, which the reminder is sent to.
+ * reminded (a reminder for the date before a reschedule doesn't count). Includes the patient's phone, which the reminder is sent to.
  */
 export async function dueReminders(db: Db, date: string, timeZone: string) {
   const dayStart = sql`(${date}::date)::timestamp at time zone ${timeZone}`;
@@ -204,7 +227,7 @@ export async function dueReminders(db: Db, date: string, timeZone: string) {
     .where(
       and(
         inArray(appointments.status, ['scheduled', 'rescheduled']),
-        isNull(appointments.reminderSentAt),
+        reminderPending(),
         gte(scheduleSlots.startsAt, dayStart),
         lt(scheduleSlots.startsAt, sql`${dayStart} + interval '1 day'`),
         gt(scheduleSlots.startsAt, sql`now()`),
@@ -228,7 +251,7 @@ export async function claimReminder(db: Db, id: number) {
   const [row] = await db
     .update(appointments)
     .set({ reminderSentAt: new Date() })
-    .where(and(eq(appointments.id, id), isNull(appointments.reminderSentAt)))
+    .where(and(eq(appointments.id, id), reminderPending()))
     .returning({ id: appointments.id });
   if (!row) {
     await getAppointment(db, id); // 404 if it doesn't exist

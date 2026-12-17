@@ -69,8 +69,8 @@ pnpm test                 # API tests reseed the database
 ```
 
 Open http://localhost:3000 and try *"Quero marcar uma consulta com a dermatologia amanhã. Meu telefone é
-(11) 90000-0001"*. Seeded patients use phones `(11) 90000-0001` to `(11) 90000-0020`; any other number is treated
-as a first visit.
+(11) 90000-0001 e nasci em 01/01/1960"*. Seeded patients use phones `(11) 90000-0001` to `(11) 90000-0020`
+(birth dates in [`seed.ts`](apps/api/src/db/seed.ts)); any other number is treated as a first visit.
 
 For hot reload of the web chat, run `pnpm dev:web` too and open http://localhost:5173.
 
@@ -95,10 +95,13 @@ agent answers as it would on WhatsApp. *Enviar lembretes de amanhã* runs the re
 ### D-1 reminders
 
 Every day from `REMINDER_HOUR` (09:00 by default, clinic time) the agent asks the API for tomorrow's appointments that
-are still `scheduled` or `rescheduled` and messages each patient. Each reminder is claimed in the API first
-(`POST /appointments/:id/reminder`, `409` if already sent), so restarts or a second agent instance never send it
-twice. The reminder becomes part of the conversation: a "sim" confirms the appointment, and "preciso remarcar" starts a
-reschedule.
+are still `scheduled` or `rescheduled` and messages each patient. It checks again every 10 minutes until
+`REMINDER_UNTIL_HOUR` (20:00), so an appointment booked for tomorrow in the afternoon is reminded too. Each reminder is
+claimed in the API first (`POST /appointments/:id/reminder`, `409` if already sent), so restarts or a second agent
+instance never send it twice; a reschedule to another date makes the appointment due again. A number the channel can't
+message (outside `WHATSAPP_ALLOWED_NUMBERS`) is skipped without being claimed, so it doesn't count as unanswered in the
+dashboard. The reminder becomes part of the conversation: a reply of just "sim" (or "ok", "pode confirmar"...)
+confirms the appointment, while "pode remarcar pra sexta?" or "sábado é melhor" goes to the model as a normal message.
 
 ### Real WhatsApp with Evolution API
 
@@ -178,6 +181,14 @@ One Docker image runs the API (internal) and the agent ([`Dockerfile`](Dockerfil
    the password in the service's *Environment* tab.
 3. Every start migrates and reseeds the fictitious data, so there are always future slots.
 
+To show it inside another site (a portfolio, say), open `/?embed=1` in an iframe: it drops the header and adds tabs
+between the web chat and the WhatsApp simulator. A request to `/health` when your page loads wakes a sleeping free
+instance before the visitor clicks.
+
+```html
+<iframe src="https://YOUR-SERVICE.onrender.com/?embed=1" title="clinic-agent demo" style="width:100%;height:640px;border:0"></iframe>
+```
+
 If it is public, the chat protects your LLM quota: each visitor IP may send `RATE_LIMIT_PER_IP` messages per 10 minutes and all visitors
 together `DAILY_MESSAGE_LIMIT` per day; past that the chat explains the limit instead of calling the model.
 
@@ -210,9 +221,13 @@ Guardrails:
   with `transfer_to_human`; emergencies are pointed to SAMU (192).
 - **Confirm before acting, in code.** Booking, rescheduling and cancelling go through the AI SDK's tool approval:
   the stream pauses and the chat shows a card with the patient, professional, date and time; the tool runs only after
-  the patient clicks *Confirmar*, or replies *SIM* on WhatsApp (see `apps/agent/src/approval.ts`). The summary is
+  the patient clicks *Confirmar*, or replies just *SIM* on WhatsApp (see `apps/agent/src/approval.ts`). The summary is
   built from tool results, not model text; calls on slots or appointments no tool returned in the conversation are
-  denied outright; and approval requests are HMAC-signed, so a client can't forge an "approved".
+  denied outright, checked against tool outputs the server kept (never the history the browser sends); and approval
+  requests are HMAC-signed, so a client can't forge an "approved".
+- **Know who is on the other side.** On WhatsApp the number comes from the channel. In the web chat the number is only
+  typed, so `search_patient` must get the phone and the birth date together, never a name, and the API refuses a
+  first-visit booking on a known phone with another birth date (`409 patient_mismatch`).
 - **Never invent times.** Slots only come from `find_available_slots`; the API enforces availability anyway
   (atomic slot claim, `409` on conflicts), and the agent explains the error and offers alternatives.
 - **Minimal data.** Only phone, full name and birth date are asked for.
@@ -222,7 +237,7 @@ Guardrails:
 | Tool | Where | What it does |
 |---|---|---|
 | `find_available_slots` | MCP | Open slots by professional, specialty and/or date |
-| `search_patient` | MCP | Patient by phone or name, with upcoming appointments |
+| `search_patient` | MCP | Patient by phone or name (optionally narrowed by birth date), with upcoming appointments |
 | `book_appointment` | MCP | Books for a registered patient, or registers a first-time patient (`newPatient`) |
 | `reschedule_appointment` | MCP | Moves to another slot and releases the old one, in one transaction |
 | `cancel_appointment` | MCP | Cancels and releases the slot |
@@ -235,7 +250,7 @@ Guardrails:
 |---|---|
 | `GET /health` | Database ping |
 | `GET /slots?professionalId=&specialty=&date=` | Available future slots; `date` is a local date in `America/Sao_Paulo` |
-| `GET /patients?phone=&name=` | Phone in any common format; partial, case-insensitive name |
+| `GET /patients?phone=&name=&birthDate=` | Phone in any common format; partial, case-insensitive name; `birthDate` narrows the match |
 | `POST /appointments` | `{ slotId, patientId }` or `{ slotId, patient: { name, phone, birthDate } }` |
 | `POST /appointments/:id/reschedule` | `{ slotId }` |
 | `POST /appointments/:id/cancel` | |
@@ -244,7 +259,7 @@ Guardrails:
 | `POST /appointments/:id/reminder` | Marks the reminder sent; `409 reminder_already_sent` for the second caller |
 
 Errors use `{ error, message }` with `400` (invalid input), `404` (unknown patient or appointment) and `409`
-(`slot_unavailable`, `invalid_status`, `appointment_in_past`, `same_slot`, `reminder_already_sent`).
+(`slot_unavailable`, `invalid_status`, `appointment_in_past`, `same_slot`, `reminder_already_sent`, `patient_mismatch`).
 
 ## Using the MCP server in Claude Desktop
 
@@ -286,7 +301,8 @@ This project only ever handles fictitious data. A production deployment would pr
 - Conversations from both channels are stored on the server (WhatsApp needs it to continue a conversation; the web
   chat keeps a copy for the staff dashboard) and deleted, with their turn metrics, after `CONVERSATION_RETENTION_DAYS`
   (30) idle days. The dashboard that shows them requires a password.
-- On WhatsApp the sender can only see and change appointments of their own number.
+- On WhatsApp the sender can only see and change appointments of their own number; in the web chat, a patient's
+  data only shows after phone and birth date match.
 - Messages go only to numbers in `WHATSAPP_ALLOWED_NUMBERS`: the seed's fictitious phones could belong to real people.
 - Conversation content is sent to the configured LLM provider; a real deployment needs a data processing agreement
   with it and a privacy notice for patients. Free tiers such as Google AI Studio's may use content to improve the

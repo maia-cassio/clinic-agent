@@ -124,7 +124,11 @@ export function turnSettings(deps: AgentDeps, observed: unknown[], whatsappPhone
   };
 }
 
-/** Web chat turn: the browser keeps the history and sends it whole each time. */
-export async function respond(deps: AgentDeps, messages: UIMessage[], abortSignal?: AbortSignal) {
-  return streamText({ ...turnSettings(deps, [messages]), messages: await convertToModelMessages(messages), abortSignal });
+/**
+ * Web chat turn: the browser keeps the history and sends it whole each time. The guardrail does not trust that
+ * history (a client could edit tool results into it): it checks against `observed`, the tool outputs the server kept
+ * for this chat, and this turn's outputs are appended to it so the caller can keep them for the next turn.
+ */
+export async function respond(deps: AgentDeps, messages: UIMessage[], abortSignal?: AbortSignal, observed: unknown[] = []) {
+  return streamText({ ...turnSettings(deps, observed), messages: await convertToModelMessages(messages), abortSignal });
 }

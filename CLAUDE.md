@@ -22,7 +22,7 @@ precisa ser fácil de rodar (`docker compose up`), bem testado e bem documentado
 - **Idiomas:** código, identificadores, commits e README em inglês (README também com versão PT-BR).
   O agente conversa com pacientes em português do Brasil.
 - **Licença:** MIT.
-- **LLM agnóstico de provedor** (Anthropic ou OpenAI via variável de ambiente).
+- **LLM agnóstico de provedor** (Anthropic, OpenAI ou Google via `LLM_PROVIDER`).
 
 ## Estrutura alvo
 
@@ -51,7 +51,7 @@ clinic-agent/
 
 ## Ferramentas do MCP server
 
-- `search_patient` — por telefone ou nome
+- `search_patient` — por telefone ou nome, com data de nascimento opcional (obrigatória no chat web)
 - `find_available_slots` — por profissional/especialidade e data/período
 - `book_appointment`
 - `reschedule_appointment`
@@ -63,6 +63,8 @@ clinic-agent/
 - Nunca dar orientação médica; oferecer transferência para humano quando for o caso.
 - Confirmar dados (paciente, profissional, data e hora) antes de agendar ou alterar.
 - Nunca inventar horários: sempre consultar via ferramenta.
+- No chat web, identificar o paciente por telefone + data de nascimento; no WhatsApp, só pelo número do remetente.
+- No WhatsApp, só uma resposta que seja inteira um "sim" aprova uma alteração.
 
 ## Roadmap
 

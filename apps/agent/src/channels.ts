@@ -9,6 +9,8 @@ export interface InboundMessage {
 /** Outbound side of a messaging channel. WhatsApp via Evolution API today; the official Cloud API could be another. */
 export interface Channel {
   send(to: string, text: string): Promise<void>;
+  /** False when `send` would drop messages to this number (e.g. outside WHATSAPP_ALLOWED_NUMBERS). Default: true. */
+  canSend?(to: string): boolean;
 }
 
 export interface EvolutionConfig {
@@ -29,9 +31,13 @@ export class EvolutionChannel implements Channel {
     private readonly fetchFn: typeof fetch = fetch,
   ) {}
 
+  canSend(to: string) {
+    return this.cfg.allowedNumbers.has(phoneKey(to));
+  }
+
   async send(to: string, text: string) {
     const number = phoneKey(to);
-    if (!this.cfg.allowedNumbers.has(number)) {
+    if (!this.canSend(number)) {
       console.warn(`[whatsapp] not sending to ${number.slice(0, 4)}…: not in WHATSAPP_ALLOWED_NUMBERS`);
       return;
     }

@@ -3,7 +3,7 @@ import postgres from 'postgres';
 
 /**
  * Server-side history for channels where the client keeps none (WhatsApp). The web chat keeps its own history in the
- * browser and doesn't use this.
+ * browser; for it the server keeps only a transcript copy and `observed`.
  */
 export interface Conversation {
   messages: ModelMessage[];
@@ -30,8 +30,11 @@ export interface TurnRecord {
 export interface ConversationStore {
   load(channel: string, contact: string): Promise<Conversation>;
   save(channel: string, contact: string, conversation: Conversation): Promise<void>;
-  /** The web chat keeps its history in the browser; this keeps a copy for the dashboard. */
-  saveWebTranscript(chatId: string, messages: UIMessage[]): Promise<void>;
+  /**
+   * The web chat keeps its history in the browser; this keeps a copy for the dashboard, and the tool outputs the
+   * guardrail checks against (loaded back with `load('web', chatId)`).
+   */
+  saveWebTranscript(chatId: string, messages: UIMessage[], observed?: unknown[]): Promise<void>;
   recordTurn(turn: TurnRecord): Promise<void>;
   /** LGPD retention: deletes conversations (and their turns) idle for longer than `days`. */
   purgeOlderThan(days: number): Promise<number>;
@@ -81,11 +84,12 @@ export async function createPgConversationStore(url: string) {
         on conflict (channel, contact)
         do update set messages = excluded.messages, observed = excluded.observed, updated_at = now()`;
     },
-    async saveWebTranscript(chatId, messages) {
+    async saveWebTranscript(chatId, messages, observed = []) {
       await sql`
-        insert into agent.conversations (channel, contact, messages)
-        values ('web', ${chatId}, ${sql.json(messages as never)})
-        on conflict (channel, contact) do update set messages = excluded.messages, updated_at = now()`;
+        insert into agent.conversations (channel, contact, messages, observed)
+        values ('web', ${chatId}, ${sql.json(messages as never)}, ${sql.json(observed as never)})
+        on conflict (channel, contact)
+        do update set messages = excluded.messages, observed = excluded.observed, updated_at = now()`;
     },
     async recordTurn(t) {
       await sql`
@@ -110,7 +114,8 @@ export function createMemoryConversationStore(): ConversationStore {
   return {
     load: async (channel, contact) => structuredClone(data.get(`${channel}:${contact}`) ?? { messages: [], observed: [] }),
     save: async (channel, contact, conversation) => void data.set(`${channel}:${contact}`, structuredClone(conversation)),
-    saveWebTranscript: async () => {},
+    saveWebTranscript: async (chatId, messages, observed = []) =>
+      void data.set(`web:${chatId}`, structuredClone({ messages: messages as never, observed })),
     recordTurn: async () => {},
     purgeOlderThan: async () => 0,
   };

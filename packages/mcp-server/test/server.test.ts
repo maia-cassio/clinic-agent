@@ -105,6 +105,12 @@ describe('search_patient', () => {
     expect(res.text).toMatch(/newPatient/);
   });
 
+  it('passes the birth date on to narrow the match', async () => {
+    const provider = fakeProvider();
+    await callTool(provider, 'search_patient', { phone: '(11) 90000-0001', birthDate: '1960-01-01' });
+    expect(provider.searchPatients).toHaveBeenCalledWith({ phone: '(11) 90000-0001', name: undefined, birthDate: '1960-01-01' });
+  });
+
   it('requires phone or name', async () => {
     expect((await callTool(fakeProvider(), 'search_patient')).isError).toBe(true);
   });

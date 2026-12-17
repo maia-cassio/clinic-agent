@@ -47,7 +47,12 @@ const app = buildApp(deps, {
 }, { sql: store.sql, password: env.dashboardPassword, clinicApiUrl: env.clinicApiUrl, timeZone: env.timeZone },
   createLimiter({ perIp: env.limitPerIp, windowMs: 10 * 60_000, daily: env.dailyMessageLimit }));
 if (env.dashboardPassword && env.dashboardPassword.length < 12) throw new Error('DASHBOARD_PASSWORD must have 12+ characters');
-const stopJobs = startDailyJobs({ ...reminderDeps, hour: env.reminderHour, retentionDays: env.retentionDays });
+const stopJobs = startDailyJobs({
+  ...reminderDeps,
+  hour: env.reminderHour,
+  untilHour: env.reminderUntilHour,
+  retentionDays: env.retentionDays,
+});
 app.addHook('onClose', async () => {
   stopJobs();
   await clinic.close();
@@ -57,4 +62,4 @@ app.addHook('onClose', async () => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void app.close());
 
 await app.listen({ port: env.port, host: '0.0.0.0' });
-app.log.info(`LLM: ${env.provider}/${env.model} · WhatsApp: ${wa.channel} · D-1 reminders from ${env.reminderHour}:00`);
+app.log.info(`LLM: ${env.provider}/${env.model} · WhatsApp: ${wa.channel} · D-1 reminders ${env.reminderHour}:00–${env.reminderUntilHour}:00`);
