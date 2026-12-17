@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { HttpScheduleProvider } from '@clinic-agent/mcp-server';
 import { connectClinicTools, defaultModel } from './agent.js';
+import { createLimiter } from './limits.js';
 import { buildApp } from './app.js';
 import { phoneKey } from './approval.js';
 import { EvolutionChannel, SimulatorChannel, type Channel } from './channels.js';
@@ -16,6 +17,7 @@ const deps = {
   model: defaultModel(),
   clinicTools: clinic.tools,
   approvalSecret: env.approvalSecret || randomBytes(32).toString('base64'),
+  store,
 };
 
 const { whatsapp: wa } = env;
@@ -35,14 +37,16 @@ if (wa.channel === 'evolution') {
   channel = simulator = new SimulatorChannel();
 }
 
-const whatsappDeps = { ...deps, channel, store };
+const whatsappDeps = { ...deps, channel };
 const reminderDeps = { source: api, channel, store, timeZone: env.timeZone };
 const app = buildApp(deps, {
   handle: (msg) => handleWhatsAppMessage(whatsappDeps, msg),
   runReminders: () => sendDueReminders(reminderDeps),
   simulator,
   webhookSecret: wa.channel === 'evolution' ? wa.webhookSecret : undefined,
-});
+}, { sql: store.sql, password: env.dashboardPassword, clinicApiUrl: env.clinicApiUrl, timeZone: env.timeZone },
+  createLimiter({ perIp: env.limitPerIp, windowMs: 10 * 60_000, daily: env.dailyMessageLimit }));
+if (env.dashboardPassword && env.dashboardPassword.length < 12) throw new Error('DASHBOARD_PASSWORD must have 12+ characters');
 const stopJobs = startDailyJobs({ ...reminderDeps, hour: env.reminderHour, retentionDays: env.retentionDays });
 app.addHook('onClose', async () => {
   stopJobs();

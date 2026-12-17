@@ -60,6 +60,14 @@ export function App() {
     send(input);
   };
 
+  // Between the stream starting and the first words (or between a tool result and the next reply) the screen would
+  // otherwise look idle for many seconds on a slow model.
+  const lastPart = messages.at(-1)?.role === 'assistant' ? messages.at(-1)?.parts.at(-1) : undefined;
+  const showingSomething =
+    (lastPart?.type === 'text' && lastPart.text.trim() !== '') ||
+    (lastPart?.type === 'dynamic-tool' && ['input-streaming', 'input-available', 'approval-requested'].includes(lastPart.state));
+  const thinking = status === 'submitted' || (status === 'streaming' && !showingSomething);
+
   return (
     <div className="mx-auto flex h-full max-w-[40rem] flex-col">
       <header className="flex items-center gap-3 border-b border-mist px-5 py-4">
@@ -82,12 +90,16 @@ export function App() {
                 ))}
               </li>
             ))}
-            {status === 'submitted' && <Activity label="Digitando" />}
+            {thinking && <Activity label="Digitando" />}
           </ol>
         )}
         {error && (
           <p role="alert" className="mt-4 rounded-lg border border-mist bg-white px-4 py-3 text-sm">
-            A assistente está indisponível no momento. Envie a mensagem de novo em alguns instantes.
+            {error.message.includes('daily_limit')
+              ? 'Esta demonstração atingiu o limite de mensagens de hoje. Volte amanhã!'
+              : error.message.includes('too_many_requests')
+                ? 'Muitas mensagens em pouco tempo. Espere alguns minutos e envie de novo.'
+                : 'A assistente está indisponível no momento. Envie a mensagem de novo em alguns instantes.'}
           </p>
         )}
         <div ref={endRef} />

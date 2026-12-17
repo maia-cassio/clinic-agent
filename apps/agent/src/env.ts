@@ -25,6 +25,11 @@ export const env = {
   databaseUrl: process.env.DATABASE_URL ?? 'postgres://clinic:clinic@localhost:5432/clinic',
   /** Empty = a random key per process: approvals then don't survive a restart, which is fine for one instance. */
   approvalSecret: process.env.TOOL_APPROVAL_SECRET || '',
+  /** Public demo protection for /chat and the simulator. */
+  limitPerIp: Number(process.env.RATE_LIMIT_PER_IP ?? 20), // per 10 minutes
+  dailyMessageLimit: Number(process.env.DAILY_MESSAGE_LIMIT ?? 300),
+  /** Empty = no dashboard. */
+  dashboardPassword: process.env.DASHBOARD_PASSWORD ?? '',
   reminderHour: Number(process.env.REMINDER_HOUR ?? 9),
   retentionDays: Number(process.env.CONVERSATION_RETENTION_DAYS ?? 30),
   whatsapp: {

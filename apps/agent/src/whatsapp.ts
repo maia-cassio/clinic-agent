@@ -1,5 +1,5 @@
 import { generateText, type ModelMessage } from 'ai';
-import { turnSettings, type AgentDeps } from './agent.js';
+import { recordTurn, turnSettings, type AgentDeps } from './agent.js';
 import { phoneKey } from './approval.js';
 import type { Channel, InboundMessage } from './channels.js';
 import type { ConversationStore } from './conversations.js';
@@ -69,6 +69,13 @@ export function handleWhatsAppMessage(deps: WhatsAppDeps, msg: InboundMessage) {
     const messages = [...history];
     const pending = pendingApprovals(history);
     const text = msg.text.trim();
+    // A "sim" right after a D-1 reminder must reach confirm_appointment: models tend to answer "already confirmed"
+    // from an older confirmation in the history without calling it.
+    const answersReminder =
+      pending.length === 0 &&
+      history.at(-1)?.role === 'assistant' &&
+      typeof (observed.at(-1) as { reminderFor?: unknown } | undefined)?.reminderFor === 'number' &&
+      YES.test(text);
 
     if (pending.length > 0 && YES.test(text)) {
       // The SDK runs the approved tool calls before asking the model anything.
@@ -102,8 +109,14 @@ export function handleWhatsAppMessage(deps: WhatsAppDeps, msg: InboundMessage) {
       const result = await generateText({
         ...turnSettings(deps, observed, contact),
         messages: recent,
+        prepareStep: ({ stepNumber }) =>
+          answersReminder && stepNumber === 0
+            ? // MCP tools are typed by a string index, so their names are not literal types here.
+              { toolChoice: { type: 'tool', toolName: 'confirm_appointment' as never }, activeTools: ['confirm_appointment' as never] }
+            : undefined,
         abortSignal: AbortSignal.timeout(TURN_TIMEOUT_MS),
       });
+      await recordTurn(deps, CHANNEL, contact, result);
       await deps.store.save(CHANNEL, contact, {
         messages: [...recent, ...result.responseMessages],
         observed: observed.slice(-MAX_OBSERVED),
@@ -116,6 +129,7 @@ export function handleWhatsAppMessage(deps: WhatsAppDeps, msg: InboundMessage) {
       ]);
     } catch (err) {
       console.error('[whatsapp] turn failed', err);
+      await recordTurn(deps, CHANNEL, contact, { error: true });
       replies = [ERROR_REPLY]; // history not saved, so the patient can simply resend
     }
     for (const reply of replies.filter(Boolean)) await deps.channel.send(contact, reply);

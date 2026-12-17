@@ -53,7 +53,7 @@ export async function sendDueReminders(deps: ReminderDeps, now = new Date()) {
         await deps.store.save(CHANNEL, contact, {
           messages: [...conversation.messages, { role: 'assistant', content: text }],
           // Lets the guardrail accept confirm_appointment for this appointment straight from a "sim".
-          observed: [...conversation.observed, { patients: [{ ...appointment.patient, upcomingAppointments: [appointment] }] }],
+          observed: [...conversation.observed, { patients: [{ ...appointment.patient, upcomingAppointments: [appointment] }], reminderFor: appointment.id }],
         });
         await deps.channel.send(contact, text);
       });

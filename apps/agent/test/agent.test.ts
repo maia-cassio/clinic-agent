@@ -5,6 +5,8 @@ import type { Appointment, Patient, ScheduleProvider, Slot } from '@clinic-agent
 import { connectClinicTools, respond, type AgentDeps } from '../src/agent.js';
 import { buildApp } from '../src/app.js';
 import { clinicToolApproval } from '../src/approval.js';
+import { createMemoryConversationStore, type TurnRecord } from '../src/conversations.js';
+import { costUsd, priceFor } from '../src/pricing.js';
 import { buildInstructions } from '../src/prompt.js';
 
 const usage = {
@@ -130,6 +132,19 @@ describe('POST /chat', () => {
     expect(res.body).toContain('Olá! Como posso ajudar?');
   });
 
+  it('records the turn and keeps a transcript when the chat sends its id', async () => {
+    const turns: TurnRecord[] = [];
+    const transcripts: unknown[][] = [];
+    const store = { ...createMemoryConversationStore(), recordTurn: async (t: TurnRecord) => void turns.push(t), saveWebTranscript: async (_id: string, m: unknown[]) => void transcripts.push(m) };
+    const model = scriptedModel([textStep('Olá!')]);
+    const tracked = buildApp({ model, clinicTools: {}, approvalSecret, store });
+    await tracked.inject({ method: 'POST', url: '/chat', payload: { id: 'chat-1', messages: [userMessage('oi')] } });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0]).toMatchObject({ channel: 'web', contact: 'chat-1', inputTokens: 10, outputTokens: 5, tools: [], error: false });
+    await vi.waitFor(() => expect(transcripts[0]).toHaveLength(2)); // the patient's message and the reply
+    await tracked.close();
+  });
+
   it.each([[{}], [{ messages: 'oi' }], [{ messages: [{ role: 'user' }] }]])('rejects invalid body %j', async (payload) => {
     const res = await app.inject({ method: 'POST', url: '/chat', payload });
     expect(res.statusCode).toBe(400);
@@ -208,5 +223,17 @@ describe('schedule changes need the patient\'s confirmation', () => {
         reason: expect.stringContaining('para Ana Nova'),
       });
     });
+  });
+});
+
+describe('pricing', () => {
+  it('prices known models and leaves unknown ones without a cost', () => {
+    expect(costUsd({ inputTokens: 1_000_000, outputTokens: 100_000 }, priceFor('claude-sonnet-5-5', {}))).toBeCloseTo(3);
+    expect(priceFor('gemini-3.5-flash-lite', {})).toBeNull();
+    expect(costUsd({ inputTokens: 10, outputTokens: 10 }, null)).toBeNull();
+  });
+
+  it('lets the env set a price, e.g. to estimate what a free tier would cost', () => {
+    expect(priceFor('gemini-3.5-flash-lite', { LLM_PRICE_INPUT_PER_M: '0.1', LLM_PRICE_OUTPUT_PER_M: '0.4' })).toEqual([0.1, 0.4]);
   });
 });

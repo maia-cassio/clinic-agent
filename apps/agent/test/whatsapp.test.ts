@@ -4,7 +4,7 @@ import { ProviderError, type Appointment, type DueReminder, type Patient, type S
 import { connectClinicTools } from '../src/agent.js';
 import { buildApp } from '../src/app.js';
 import { EvolutionChannel, SimulatorChannel } from '../src/channels.js';
-import { createMemoryConversationStore } from '../src/conversations.js';
+import { createMemoryConversationStore, type TurnRecord } from '../src/conversations.js';
 import { reminderText, sendDueReminders, tomorrow } from '../src/reminders.js';
 import { CHANNEL, handleWhatsAppMessage, pendingApprovals, type WhatsAppDeps } from '../src/whatsapp.js';
 
@@ -94,6 +94,15 @@ describe('WhatsApp turns', () => {
     expect(pendingApprovals((await store.load(CHANNEL, LUCAS)).messages)).toEqual([]);
   });
 
+  it('records each turn with its tools', async () => {
+    const turns: TurnRecord[] = [];
+    const channel = new SimulatorChannel();
+    const store = { ...createMemoryConversationStore(), recordTurn: async (t: TurnRecord) => void turns.push(t) };
+    const deps: WhatsAppDeps = { model: scriptedModel([toolCall('search_patient', { phone: LUCAS }), text('Oi, Lucas!')]), clinicTools: clinic.tools, approvalSecret: 's', channel, store };
+    await handleWhatsAppMessage(deps, { from: LUCAS, text: 'oi' });
+    expect(turns).toEqual([expect.objectContaining({ channel: 'whatsapp', contact: LUCAS, tools: ['search_patient'], inputTokens: 20, error: false })]);
+  });
+
   it('declines the change on any other reply and passes the reply on to the model', async () => {
     const { store, say } = setup([...askToCancel, text('Tudo bem, não cancelei. Quer outro horário?')]);
     await say('quero cancelar');
@@ -152,6 +161,22 @@ describe('D-1 reminders', () => {
     const conversation = await store.load(CHANNEL, LUCAS);
     expect(conversation.messages).toEqual([{ role: 'assistant', content: textSent }]);
     expect(JSON.stringify(conversation.observed)).toContain('"phone":"+5511900000001"');
+  });
+
+  it('makes a "sim" to the reminder call confirm_appointment, even with an older confirmation in the history', async () => {
+    const source = { dueReminders: async () => [{ ...appointment, patient: { id: 1, name: 'Lucas Almeida', phone: `+${LUCAS}` } }], claimReminder: async () => appointment };
+    const channel = new SimulatorChannel();
+    const store = createMemoryConversationStore();
+    await sendDueReminders({ source, channel, store, timeZone: tz }, new Date('2026-12-17T12:00:00Z'));
+    const model = scriptedModel([toolCall('confirm_appointment', { appointmentId: 7 }), text('Presença confirmada!')]);
+    await handleWhatsAppMessage({ model, clinicTools: clinic.tools, approvalSecret: 's', channel, store }, { from: LUCAS, text: 'sim' });
+    expect(model.doGenerateCalls[0]?.toolChoice).toEqual({ type: 'tool', toolName: 'confirm_appointment' });
+    expect(model.doGenerateCalls[1]?.toolChoice).not.toEqual({ type: 'tool', toolName: 'confirm_appointment' });
+
+    // Later yeses are ordinary messages again.
+    const next = scriptedModel([text('Certo!')]);
+    await handleWhatsAppMessage({ model: next, clinicTools: clinic.tools, approvalSecret: 's', channel, store }, { from: LUCAS, text: 'sim' });
+    expect(next.doGenerateCalls[0]?.toolChoice).not.toEqual({ type: 'tool', toolName: 'confirm_appointment' });
   });
 });
 

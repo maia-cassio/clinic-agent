@@ -7,7 +7,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { convertToModelMessages, isStepCount, streamText, tool, type LanguageModel, type UIMessage } from 'ai';
 import { z } from 'zod';
 import { clinicToolApproval } from './approval.js';
+import type { ConversationStore } from './conversations.js';
 import { env } from './env.js';
+import { costUsd, priceFor } from './pricing.js';
 import { buildInstructions } from './prompt.js';
 
 export function defaultModel(): LanguageModel {
@@ -39,7 +41,7 @@ export const transferToHuman = tool({
     reason: z.enum(['medical_question', 'emergency', 'patient_request', 'out_of_scope']),
     summary: z.string().describe('One-sentence summary for the staff, in Portuguese'),
   }),
-  // shortcut: only logs; a staff inbox for handoffs comes with the dashboard (Milestone 4).
+  // shortcut: only logs (the dashboard counts handoffs); notify a person (e-mail, staff inbox) in v2.
   execute: async ({ reason, summary }) => {
     console.info(`[handoff] ${reason}: ${summary}`);
     return { transferred: true };
@@ -51,7 +53,37 @@ export interface AgentDeps {
   clinicTools: Awaited<ReturnType<typeof connectClinicTools>>['tools'];
   /** HMAC key that signs approval requests, so a forged or edited approval is rejected before any tool runs. */
   approvalSecret: string;
+  /** Where turns (and web chat transcripts) are recorded for the dashboard; optional in tests. */
+  store?: ConversationStore;
   now?: () => Date;
+}
+
+const modelId = (model: LanguageModel) => (typeof model === 'string' ? model : model.modelId);
+
+type TurnOutcome =
+  | { usage: { inputTokens: number | undefined; outputTokens: number | undefined }; steps: { toolCalls: { toolName: string }[] }[] }
+  | { error: true };
+
+/** Records tokens, cost and tools of one turn. Never throws: losing a metric must not break the conversation. */
+export async function recordTurn(deps: AgentDeps, channel: string, contact: string, outcome: TurnOutcome) {
+  if (!deps.store) return;
+  const model = modelId(deps.model);
+  const ok = !('error' in outcome);
+  const usage = ok ? outcome.usage : { inputTokens: 0, outputTokens: 0 };
+  try {
+    await deps.store.recordTurn({
+      channel,
+      contact,
+      model,
+      inputTokens: usage.inputTokens ?? 0,
+      outputTokens: usage.outputTokens ?? 0,
+      costUsd: ok ? costUsd(usage, priceFor(model)) : null,
+      tools: ok ? outcome.steps.flatMap((s) => s.toolCalls.map((c) => c.toolName)) : [],
+      error: !ok,
+    });
+  } catch (err) {
+    console.error('[metrics] turn not recorded', err);
+  }
 }
 
 const MAX_STEPS = 8; // enough for identify -> find slots -> book in one turn, with room for a retry

@@ -44,7 +44,8 @@ export function Simulator() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ phone, text }),
       });
-      if (!res.ok) setNotice('Mensagem não enviada. Confira o número e tente de novo.');
+      if (res.status === 429) setNotice('Limite de mensagens da demonstração atingido. Espere alguns minutos.');
+      else if (!res.ok) setNotice('Mensagem não enviada. Confira o número e tente de novo.');
       await load();
     } finally {
       setBusy(false);
