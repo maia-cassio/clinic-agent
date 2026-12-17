@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer, HttpScheduleProvider, type ScheduleProvider, type Slot } from '../src/server.js';
+import {
+  createServer,
+  HttpScheduleProvider,
+  ProviderError,
+  type Appointment,
+  type Patient,
+  type ScheduleProvider,
+  type Slot,
+} from '../src/server.js';
 
 const slot: Slot = {
   id: 42,
@@ -10,6 +18,31 @@ const slot: Slot = {
   professional: { id: 3, name: 'Dra. Carla Mendes' },
   specialty: 'Dermatologia',
 };
+const appointment: Appointment = {
+  ...slot,
+  id: 7,
+  slotId: 42,
+  status: 'scheduled',
+  patient: { id: 1, name: 'Lucas Almeida' },
+};
+const patient: Patient = {
+  id: 1,
+  name: 'Lucas Almeida',
+  phone: '+5511900000001',
+  birthDate: '1960-01-01',
+  insurancePlan: 'Saúde Mais',
+  upcomingAppointments: [appointment],
+};
+
+const fakeProvider = (overrides: Partial<ScheduleProvider> = {}): ScheduleProvider => ({
+  findAvailableSlots: vi.fn(async () => [slot]),
+  searchPatients: vi.fn(async () => [patient]),
+  bookAppointment: vi.fn(async () => appointment),
+  rescheduleAppointment: vi.fn(async () => ({ ...appointment, status: 'rescheduled' as const })),
+  cancelAppointment: vi.fn(async () => ({ ...appointment, status: 'canceled' as const })),
+  confirmAppointment: vi.fn(async () => ({ ...appointment, status: 'confirmed' as const })),
+  ...overrides,
+});
 
 async function connect(provider: ScheduleProvider) {
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
@@ -18,60 +51,150 @@ async function connect(provider: ScheduleProvider) {
   return client;
 }
 
-describe('find_available_slots tool', () => {
-  it('is listed', async () => {
-    const client = await connect({ findAvailableSlots: async () => [] });
-    const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(['find_available_slots']);
-  });
+async function callTool(provider: ScheduleProvider, name: string, args: Record<string, unknown> = {}) {
+  const res = await (await connect(provider)).callTool({ name, arguments: args });
+  return { ...res, text: (res.content as { text: string }[])[0]!.text };
+}
 
+describe('tool list', () => {
+  it('exposes the six scheduling tools', async () => {
+    const { tools } = await (await connect(fakeProvider())).listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'book_appointment',
+      'cancel_appointment',
+      'confirm_appointment',
+      'find_available_slots',
+      'reschedule_appointment',
+      'search_patient',
+    ]);
+  });
+});
+
+describe('find_available_slots', () => {
   it('passes filters to the provider and formats slots in local time', async () => {
-    const findAvailableSlots = vi.fn(async () => [slot]);
-    const client = await connect({ findAvailableSlots });
-    const res = await client.callTool({
-      name: 'find_available_slots',
-      arguments: { specialty: 'Dermatologia', date: '2026-12-17' },
-    });
-    expect(findAvailableSlots).toHaveBeenCalledWith({ specialty: 'Dermatologia', date: '2026-12-17' });
-    const text = (res.content as { text: string }[])[0]!.text;
-    expect(text).toContain('slot 42');
-    expect(text).toContain('09:00');
-    expect(text).toContain('Dra. Carla Mendes');
+    const provider = fakeProvider();
+    const res = await callTool(provider, 'find_available_slots', { specialty: 'Dermatologia', date: '2026-12-17' });
+    expect(provider.findAvailableSlots).toHaveBeenCalledWith({ specialty: 'Dermatologia', date: '2026-12-17' });
+    expect(res.text).toContain('slot 42');
+    expect(res.text).toContain('09:00');
     expect(res.structuredContent).toEqual({ slots: [slot] });
   });
 
   it('says so when nothing matches', async () => {
-    const client = await connect({ findAvailableSlots: async () => [] });
-    const res = await client.callTool({ name: 'find_available_slots', arguments: {} });
-    expect((res.content as { text: string }[])[0]!.text).toMatch(/No available slots/);
-  });
-
-  it('returns a tool error instead of throwing when the API fails', async () => {
-    const client = await connect({ findAvailableSlots: async () => Promise.reject(new Error('boom')) });
-    const res = await client.callTool({ name: 'find_available_slots', arguments: {} });
-    expect(res.isError).toBe(true);
+    const res = await callTool(fakeProvider({ findAvailableSlots: async () => [] }), 'find_available_slots');
+    expect(res.text).toMatch(/No available slots/);
   });
 
   it('rejects an invalid date before reaching the provider', async () => {
-    const findAvailableSlots = vi.fn(async () => []);
-    const client = await connect({ findAvailableSlots });
-    const res = await client.callTool({ name: 'find_available_slots', arguments: { date: 'amanhã' } });
+    const provider = fakeProvider();
+    const res = await callTool(provider, 'find_available_slots', { date: 'amanhã' });
     expect(res.isError).toBe(true);
-    expect(findAvailableSlots).not.toHaveBeenCalled();
+    expect(provider.findAvailableSlots).not.toHaveBeenCalled();
+  });
+});
+
+describe('search_patient', () => {
+  it('lists the patient with upcoming appointments', async () => {
+    const res = await callTool(fakeProvider(), 'search_patient', { phone: '(11) 90000-0001' });
+    expect(res.text).toContain('patient 1: Lucas Almeida');
+    expect(res.text).toContain('appointment 7 [scheduled]');
+  });
+
+  it('guides the agent to register a first-time patient when none is found', async () => {
+    const res = await callTool(fakeProvider({ searchPatients: async () => [] }), 'search_patient', { name: 'Fulano' });
+    expect(res.text).toMatch(/newPatient/);
+  });
+
+  it('requires phone or name', async () => {
+    expect((await callTool(fakeProvider(), 'search_patient')).isError).toBe(true);
+  });
+});
+
+describe('book_appointment', () => {
+  it('books for a registered patient', async () => {
+    const provider = fakeProvider();
+    const res = await callTool(provider, 'book_appointment', { slotId: 42, patientId: 1 });
+    expect(provider.bookAppointment).toHaveBeenCalledWith({ slotId: 42, patientId: 1 });
+    expect(res.text).toMatch(/^Booked appointment 7/);
+  });
+
+  it('registers a first-time patient', async () => {
+    const provider = fakeProvider();
+    const newPatient = { name: 'Paciente Novo', phone: '11988887777', birthDate: '1990-05-10' };
+    await callTool(provider, 'book_appointment', { slotId: 42, newPatient });
+    expect(provider.bookAppointment).toHaveBeenCalledWith({ slotId: 42, patient: newPatient });
+  });
+
+  it.each([[{ slotId: 42 }], [{ slotId: 42, patientId: 1, newPatient: { name: 'Fulano', phone: '11988887777', birthDate: '1990-05-10' } }]])(
+    'requires exactly one of patientId or newPatient: %j',
+    async (args) => {
+      const provider = fakeProvider();
+      expect((await callTool(provider, 'book_appointment', args)).isError).toBe(true);
+      expect(provider.bookAppointment).not.toHaveBeenCalled();
+    },
+  );
+
+  it('surfaces business errors with their code so the agent can explain them', async () => {
+    const res = await callTool(
+      fakeProvider({ bookAppointment: async () => Promise.reject(new ProviderError('slot_unavailable', 'Slot 42 is not available')) }),
+      'book_appointment',
+      { slotId: 42, patientId: 1 },
+    );
+    expect(res.isError).toBe(true);
+    expect(res.text).toBe('Error (slot_unavailable): Slot 42 is not available');
+  });
+});
+
+describe('appointment changes', () => {
+  it('reschedules', async () => {
+    const provider = fakeProvider();
+    const res = await callTool(provider, 'reschedule_appointment', { appointmentId: 7, newSlotId: 50 });
+    expect(provider.rescheduleAppointment).toHaveBeenCalledWith(7, 50);
+    expect(res.text).toMatch(/^Rescheduled: appointment 7 \[rescheduled\]/);
+  });
+
+  it('cancels', async () => {
+    const provider = fakeProvider();
+    const res = await callTool(provider, 'cancel_appointment', { appointmentId: 7 });
+    expect(provider.cancelAppointment).toHaveBeenCalledWith(7);
+    expect(res.text).toMatch(/\[canceled\]/);
+  });
+
+  it('confirms', async () => {
+    const provider = fakeProvider();
+    const res = await callTool(provider, 'confirm_appointment', { appointmentId: 7 });
+    expect(provider.confirmAppointment).toHaveBeenCalledWith(7);
+    expect(res.text).toMatch(/\[confirmed\]/);
   });
 });
 
 describe('HttpScheduleProvider', () => {
-  it('builds the query string from defined filters only', async () => {
-    const fetchFn = vi.fn(async () => Response.json({ slots: [slot] }));
-    const provider = new HttpScheduleProvider('http://api.test', fetchFn as unknown as typeof fetch);
+  const withFetch = (res: Response) => {
+    const fetchFn = vi.fn(async (_url: URL, _init?: RequestInit) => res);
+    return { fetchFn, provider: new HttpScheduleProvider('http://api.test', fetchFn as unknown as typeof fetch) };
+  };
+
+  it('builds GET query strings from defined filters only', async () => {
+    const { fetchFn, provider } = withFetch(Response.json({ slots: [slot] }));
     expect(await provider.findAvailableSlots({ professionalId: 3, date: '2026-12-17' })).toEqual([slot]);
-    expect(String((fetchFn.mock.calls[0] as unknown[])[0])).toBe('http://api.test/slots?professionalId=3&date=2026-12-17');
+    expect(String(fetchFn.mock.calls[0]![0])).toBe('http://api.test/slots?professionalId=3&date=2026-12-17');
   });
 
-  it('throws with the API status on non-2xx', async () => {
-    const fetchFn = vi.fn(async () => new Response('bad', { status: 400 }));
-    const provider = new HttpScheduleProvider('http://api.test', fetchFn as unknown as typeof fetch);
-    await expect(provider.findAvailableSlots({})).rejects.toThrow('Clinic API 400');
+  it('POSTs JSON for changes', async () => {
+    const { fetchFn, provider } = withFetch(Response.json(appointment));
+    await provider.rescheduleAppointment(7, 50);
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(String(url)).toBe('http://api.test/appointments/7/reschedule');
+    expect(init).toMatchObject({ method: 'POST', body: '{"slotId":50}' });
+  });
+
+  it('turns API error bodies into ProviderError with the API code', async () => {
+    const { provider } = withFetch(Response.json({ error: 'invalid_status', message: 'Appointment 7 is canceled' }, { status: 409 }));
+    await expect(provider.cancelAppointment(7)).rejects.toMatchObject({ code: 'invalid_status', message: 'Appointment 7 is canceled' });
+  });
+
+  it('handles non-JSON errors', async () => {
+    const { provider } = withFetch(new Response('bad gateway', { status: 502 }));
+    await expect(provider.findAvailableSlots({})).rejects.toMatchObject({ code: 'http_502' });
   });
 });

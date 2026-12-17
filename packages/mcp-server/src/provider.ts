@@ -12,9 +12,50 @@ export interface Slot {
   specialty: string;
 }
 
+export type AppointmentStatus = 'scheduled' | 'confirmed' | 'rescheduled' | 'canceled' | 'no_show';
+
+export interface Appointment extends Omit<Slot, 'id'> {
+  id: number;
+  slotId: number;
+  status: AppointmentStatus;
+  patient: { id: number; name: string };
+}
+
+export interface Patient {
+  id: number;
+  name: string;
+  phone: string;
+  birthDate: string;
+  insurancePlan: string | null;
+  upcomingAppointments: Appointment[];
+}
+
+export interface NewPatient {
+  name: string;
+  phone: string;
+  birthDate: string; // YYYY-MM-DD
+}
+
+export type BookingRequest = { slotId: number } & ({ patientId: number } | { patient: NewPatient });
+
 /** What the agent needs from a clinic's scheduling system. Implement it to plug in a real ERP. */
 export interface ScheduleProvider {
   findAvailableSlots(query: SlotQuery): Promise<Slot[]>;
+  searchPatients(query: { phone?: string; name?: string }): Promise<Patient[]>;
+  bookAppointment(request: BookingRequest): Promise<Appointment>;
+  rescheduleAppointment(appointmentId: number, slotId: number): Promise<Appointment>;
+  cancelAppointment(appointmentId: number): Promise<Appointment>;
+  confirmAppointment(appointmentId: number): Promise<Appointment>;
+}
+
+/** A business error the provider reports (e.g. `slot_unavailable`); the agent can explain it to the patient. */
+export class ProviderError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 /** Talks to the fictitious clinic REST API in apps/api. */
@@ -24,12 +65,44 @@ export class HttpScheduleProvider implements ScheduleProvider {
     private readonly fetchFn: typeof fetch = fetch,
   ) {}
 
-  async findAvailableSlots(query: SlotQuery): Promise<Slot[]> {
-    const url = new URL('/slots', this.baseUrl);
-    for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, String(v));
+  private async request<T>(method: 'GET' | 'POST', path: string, params?: object): Promise<T> {
+    const url = new URL(path, this.baseUrl);
+    const init: RequestInit = { method, signal: AbortSignal.timeout(10_000) };
+    if (method === 'GET') {
+      for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
+    } else {
+      init.headers = { 'content-type': 'application/json' };
+      init.body = JSON.stringify(params ?? {});
+    }
 
-    const res = await this.fetchFn(url, { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new Error(`Clinic API ${res.status}: ${await res.text()}`);
-    return ((await res.json()) as { slots: Slot[] }).slots;
+    const res = await this.fetchFn(url, init);
+    if (!res.ok) {
+      const text = await res.text();
+      let body: { error?: string; message?: string } = {};
+      try {
+        body = JSON.parse(text);
+      } catch {}
+      throw new ProviderError(body.error ?? `http_${res.status}`, body.message ?? `Clinic API ${res.status}: ${text}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async findAvailableSlots(query: SlotQuery) {
+    return (await this.request<{ slots: Slot[] }>('GET', '/slots', query)).slots;
+  }
+  async searchPatients(query: { phone?: string; name?: string }) {
+    return (await this.request<{ patients: Patient[] }>('GET', '/patients', query)).patients;
+  }
+  bookAppointment(request: BookingRequest) {
+    return this.request<Appointment>('POST', '/appointments', request);
+  }
+  rescheduleAppointment(appointmentId: number, slotId: number) {
+    return this.request<Appointment>('POST', `/appointments/${appointmentId}/reschedule`, { slotId });
+  }
+  cancelAppointment(appointmentId: number) {
+    return this.request<Appointment>('POST', `/appointments/${appointmentId}/cancel`);
+  }
+  confirmAppointment(appointmentId: number) {
+    return this.request<Appointment>('POST', `/appointments/${appointmentId}/confirm`);
   }
 }
