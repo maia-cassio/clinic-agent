@@ -1,0 +1,195 @@
+import { and, asc, eq, gt, ilike, inArray, sql } from 'drizzle-orm';
+import type { Db } from './db/client.js';
+import {
+  appointments,
+  insurancePlans,
+  patients,
+  professionals,
+  scheduleSlots,
+  specialties,
+} from './db/schema.js';
+
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
+type Conn = Db | Tx;
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const ACTIVE = ['scheduled', 'confirmed', 'rescheduled'] as const;
+
+/** Digits only, with Brazil's country code added to local numbers ("(11) 90000-0001" -> "5511900000001"). */
+export function normalizePhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+}
+
+const appointmentView = (conn: Conn) =>
+  conn
+    .select({
+      id: appointments.id,
+      status: appointments.status,
+      slotId: scheduleSlots.id,
+      startsAt: scheduleSlots.startsAt,
+      endsAt: scheduleSlots.endsAt,
+      professionalId: professionals.id,
+      professionalName: professionals.name,
+      specialty: specialties.name,
+      patientId: patients.id,
+      patientName: patients.name,
+    })
+    .from(appointments)
+    .innerJoin(scheduleSlots, eq(scheduleSlots.id, appointments.slotId))
+    .innerJoin(professionals, eq(professionals.id, scheduleSlots.professionalId))
+    .innerJoin(specialties, eq(specialties.id, professionals.specialtyId))
+    .innerJoin(patients, eq(patients.id, appointments.patientId))
+    .$dynamic();
+
+type AppointmentRow = Awaited<ReturnType<ReturnType<typeof appointmentView>['execute']>>[number];
+
+const toAppointment = (r: AppointmentRow) => ({
+  id: r.id,
+  status: r.status,
+  slotId: r.slotId,
+  startsAt: r.startsAt.toISOString(),
+  endsAt: r.endsAt.toISOString(),
+  professional: { id: r.professionalId, name: r.professionalName },
+  specialty: r.specialty,
+  patient: { id: r.patientId, name: r.patientName },
+});
+export type Appointment = ReturnType<typeof toAppointment>;
+
+export async function getAppointment(conn: Conn, id: number): Promise<Appointment> {
+  const [row] = await appointmentView(conn).where(eq(appointments.id, id));
+  if (!row) throw new ApiError(404, 'appointment_not_found', `Appointment ${id} not found`);
+  return toAppointment(row);
+}
+
+export async function searchPatients(db: Db, q: { phone?: string; name?: string }) {
+  const conds = [];
+  if (q.phone) conds.push(eq(sql`regexp_replace(${patients.phone}, '\\D', '', 'g')`, normalizePhone(q.phone)));
+  if (q.name) conds.push(ilike(patients.name, `%${q.name.replace(/[\\%_]/g, '\\$&')}%`));
+
+  const found = await db
+    .select({
+      id: patients.id,
+      name: patients.name,
+      phone: patients.phone,
+      birthDate: patients.birthDate,
+      insurancePlan: insurancePlans.name,
+    })
+    .from(patients)
+    .leftJoin(insurancePlans, eq(insurancePlans.id, patients.insurancePlanId))
+    .where(and(...conds))
+    .orderBy(asc(patients.name))
+    .limit(10);
+  if (!found.length) return [];
+
+  const upcoming = await appointmentView(db)
+    .where(
+      and(
+        inArray(appointments.patientId, found.map((p) => p.id)),
+        inArray(appointments.status, [...ACTIVE]),
+        gt(scheduleSlots.startsAt, sql`now()`),
+      ),
+    )
+    .orderBy(asc(scheduleSlots.startsAt));
+
+  return found.map((p) => ({
+    ...p,
+    upcomingAppointments: upcoming.filter((a) => a.patientId === p.id).map(toAppointment),
+  }));
+}
+
+/** Atomically takes a free future slot; the conditional UPDATE is what prevents double booking. */
+async function claimSlot(tx: Tx, slotId: number) {
+  const [claimed] = await tx
+    .update(scheduleSlots)
+    .set({ available: false })
+    .where(and(eq(scheduleSlots.id, slotId), eq(scheduleSlots.available, true), gt(scheduleSlots.startsAt, sql`now()`)))
+    .returning({ id: scheduleSlots.id });
+  if (!claimed) throw new ApiError(409, 'slot_unavailable', `Slot ${slotId} is not available`);
+}
+
+const releaseSlot = (tx: Tx, slotId: number) =>
+  tx.update(scheduleSlots).set({ available: true }).where(eq(scheduleSlots.id, slotId));
+
+/** Locks an appointment that can still be changed: active status and in the future. */
+async function lockChangeable(tx: Tx, id: number, allowed: readonly (typeof ACTIVE)[number][] = ACTIVE) {
+  const [row] = await tx
+    .select({ id: appointments.id, status: appointments.status, slotId: appointments.slotId, startsAt: scheduleSlots.startsAt })
+    .from(appointments)
+    .innerJoin(scheduleSlots, eq(scheduleSlots.id, appointments.slotId))
+    .where(eq(appointments.id, id))
+    .for('update', { of: appointments });
+  if (!row) throw new ApiError(404, 'appointment_not_found', `Appointment ${id} not found`);
+  if (!(allowed as readonly string[]).includes(row.status)) {
+    throw new ApiError(409, 'invalid_status', `Appointment ${id} is ${row.status}`);
+  }
+  if (row.startsAt <= new Date()) throw new ApiError(409, 'appointment_in_past', `Appointment ${id} already happened`);
+  return row;
+}
+
+export type NewPatient = { name: string; phone: string; birthDate: string };
+
+export async function bookAppointment(db: Db, input: { slotId: number; patientId?: number; patient?: NewPatient }) {
+  const id = await db.transaction(async (tx) => {
+    await claimSlot(tx, input.slotId);
+
+    let patientId = input.patientId;
+    if (patientId !== undefined) {
+      const [p] = await tx.select({ id: patients.id }).from(patients).where(eq(patients.id, patientId));
+      if (!p) throw new ApiError(404, 'patient_not_found', `Patient ${patientId} not found`);
+    } else if (input.patient) {
+      // First visit: register the patient, or reuse the record if the phone is already known.
+      const phone = `+${normalizePhone(input.patient.phone)}`;
+      const [p] = await tx
+        .insert(patients)
+        .values({ ...input.patient, phone })
+        .onConflictDoUpdate({ target: patients.phone, set: { phone } })
+        .returning({ id: patients.id });
+      patientId = p!.id;
+    }
+
+    const [a] = await tx.insert(appointments).values({ slotId: input.slotId, patientId: patientId! }).returning({ id: appointments.id });
+    return a!.id;
+  });
+  return getAppointment(db, id);
+}
+
+export async function rescheduleAppointment(db: Db, id: number, slotId: number) {
+  await db.transaction(async (tx) => {
+    const current = await lockChangeable(tx, id);
+    if (current.slotId === slotId) throw new ApiError(409, 'same_slot', 'The appointment is already in this slot');
+    await claimSlot(tx, slotId);
+    await releaseSlot(tx, current.slotId);
+    await tx
+      .update(appointments)
+      .set({ slotId, status: 'rescheduled', updatedAt: new Date() })
+      .where(eq(appointments.id, id));
+  });
+  return getAppointment(db, id);
+}
+
+export async function cancelAppointment(db: Db, id: number) {
+  await db.transaction(async (tx) => {
+    const current = await lockChangeable(tx, id);
+    await releaseSlot(tx, current.slotId);
+    await tx.update(appointments).set({ status: 'canceled', updatedAt: new Date() }).where(eq(appointments.id, id));
+  });
+  return getAppointment(db, id);
+}
+
+export async function confirmAppointment(db: Db, id: number) {
+  await db.transaction(async (tx) => {
+    await lockChangeable(tx, id, ['scheduled', 'rescheduled']);
+    await tx.update(appointments).set({ status: 'confirmed', updatedAt: new Date() }).where(eq(appointments.id, id));
+  });
+  return getAppointment(db, id);
+}
