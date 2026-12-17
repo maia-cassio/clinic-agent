@@ -71,18 +71,20 @@ export function createServer(provider: ScheduleProvider) {
       title: 'Search patient',
       description:
         'Finds registered patients by phone (any format) or by name, with their upcoming appointments. ' +
-        'Use it to identify the patient before booking, and to find which appointment to reschedule, cancel or confirm.',
+        'Use it to identify the patient before booking, and to find which appointment to reschedule, cancel or confirm. ' +
+        'Pass birthDate too when the channel has not verified who the patient is (e.g. a web chat).',
       inputSchema: {
         phone: z.string().min(8).optional().describe('Phone number, e.g. "(11) 90000-0001"'),
         name: z.string().min(2).optional().describe('Full or partial name'),
+        birthDate: z.iso.date().optional().describe('Birth date the patient gave, YYYY-MM-DD; only patients born on it match'),
       },
       annotations: { readOnlyHint: true },
     },
-    ({ phone, name }) =>
+    ({ phone, name, birthDate }) =>
       run(
         async () => {
           if (!phone && !name) throw new Error('Provide phone or name');
-          return { patients: await provider.searchPatients({ phone, name }) };
+          return { patients: await provider.searchPatients({ phone, name, birthDate }) };
         },
         ({ patients }) =>
           patients.length
@@ -96,7 +98,8 @@ export function createServer(provider: ScheduleProvider) {
                   ].join('\n'),
                 )
                 .join('\n')
-            : 'No patient found. For a first visit, ask for full name and birth date and book with newPatient.',
+            : 'No patient found. For a first visit, ask for full name and birth date and book with newPatient. ' +
+              'If booking then fails with patient_mismatch, the phone belongs to someone else: ask the patient to check the data.',
       ),
   );
 

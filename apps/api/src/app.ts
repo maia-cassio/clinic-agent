@@ -21,7 +21,11 @@ const id = z.coerce.number().int().positive();
 const isoDate = z.iso.date(); // YYYY-MM-DD
 
 const patientsQuery = z
-  .object({ phone: z.string().trim().min(8).max(30).optional(), name: z.string().trim().min(2).max(100).optional() })
+  .object({
+    phone: z.string().trim().min(8).max(30).optional(),
+    name: z.string().trim().min(2).max(100).optional(),
+    birthDate: isoDate.optional(), // narrows the match, so a phone alone is not enough to see someone's data
+  })
   .refine((q) => q.phone || q.name, { message: 'Provide phone or name' });
 
 const bookBody = z

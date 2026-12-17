@@ -44,7 +44,8 @@ export function phoneKey(phone: string) {
 /**
  * Deterministic guardrail for the clinic tools. Changes to the schedule need the patient's approval, and the agent may
  * only act on slots and appointments the tools actually returned in this conversation. On WhatsApp (`ownerPhone` set)
- * the sender may also only look up and change appointments of their own number.
+ * the sender may also only look up and change appointments of their own number; in the web chat, where the number is
+ * just typed, a lookup needs the phone and the birth date together.
  */
 export function clinicToolApproval(
   toolName: string,
@@ -58,7 +59,14 @@ export function clinicToolApproval(
   const NOT_YOURS = 'On WhatsApp you can only act on appointments of the number the patient is writing from.';
 
   if (toolName === 'search_patient') {
-    return owns(input.phone) ? undefined : deny('On WhatsApp, search only by the number the patient is writing from.');
+    if (ownerPhone) {
+      return owns(input.phone) ? undefined : deny('On WhatsApp, search only by the number the patient is writing from.');
+    }
+    // Web chat: nothing proves who is typing, so a phone (or a name) alone must not reveal anyone's data.
+    if (typeof input.phone !== 'string' || typeof input.birthDate !== 'string' || input.name !== undefined) {
+      return deny('In the web chat, search by phone and birth date together (both given by the patient), never by name.');
+    }
+    return undefined;
   }
   if (!CHANGES.has(toolName) && toolName !== 'confirm_appointment') return undefined;
   const seen = collectSeen(observed);

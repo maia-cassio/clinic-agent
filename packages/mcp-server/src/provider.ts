@@ -36,19 +36,25 @@ export interface NewPatient {
   birthDate: string; // YYYY-MM-DD
 }
 
+export interface PatientQuery {
+  phone?: string;
+  name?: string;
+  /** YYYY-MM-DD; narrows the match, e.g. to check who is on the other side of a web chat. */
+  birthDate?: string;
+}
+
 export type BookingRequest = { slotId: number } & ({ patientId: number } | { patient: NewPatient });
 
 /** What the agent needs from a clinic's scheduling system. Implement it to plug in a real ERP. */
 export interface ScheduleProvider {
   findAvailableSlots(query: SlotQuery): Promise<Slot[]>;
-  searchPatients(query: { phone?: string; name?: string }): Promise<Patient[]>;
+  searchPatients(query: PatientQuery): Promise<Patient[]>;
   bookAppointment(request: BookingRequest): Promise<Appointment>;
   rescheduleAppointment(appointmentId: number, slotId: number): Promise<Appointment>;
   cancelAppointment(appointmentId: number): Promise<Appointment>;
   confirmAppointment(appointmentId: number): Promise<Appointment>;
 }
 
-/** A business error the provider reports (e.g. `slot_unavailable`); the agent can explain it to the patient. */
 /** An appointment due for its D-1 reminder, with the phone to send it to. */
 export type DueReminder = Appointment & { patient: { id: number; name: string; phone: string } };
 
@@ -59,6 +65,7 @@ export interface ReminderSource {
   claimReminder(appointmentId: number): Promise<Appointment>;
 }
 
+/** A business error the provider reports (e.g. `slot_unavailable`); the agent can explain it to the patient. */
 export class ProviderError extends Error {
   constructor(
     readonly code: string,
@@ -100,7 +107,7 @@ export class HttpScheduleProvider implements ScheduleProvider, ReminderSource {
   async findAvailableSlots(query: SlotQuery) {
     return (await this.request<{ slots: Slot[] }>('GET', '/slots', query)).slots;
   }
-  async searchPatients(query: { phone?: string; name?: string }) {
+  async searchPatients(query: PatientQuery) {
     return (await this.request<{ patients: Patient[] }>('GET', '/patients', query)).patients;
   }
   bookAppointment(request: BookingRequest) {

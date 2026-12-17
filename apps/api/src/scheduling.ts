@@ -71,8 +71,9 @@ export async function getAppointment(conn: Conn, id: number): Promise<Appointmen
   return toAppointment(row);
 }
 
-export async function searchPatients(db: Db, q: { phone?: string; name?: string }) {
+export async function searchPatients(db: Db, q: { phone?: string; name?: string; birthDate?: string }) {
   const conds = [];
+  if (q.birthDate) conds.push(eq(patients.birthDate, q.birthDate));
   if (q.phone) conds.push(eq(sql`regexp_replace(${patients.phone}, '\\D', '', 'g')`, normalizePhone(q.phone)));
   if (q.name) conds.push(ilike(patients.name, `%${q.name.replace(/[\\%_]/g, '\\$&')}%`));
 
@@ -147,14 +148,26 @@ export async function bookAppointment(db: Db, input: { slotId: number; patientId
       const [p] = await tx.select({ id: patients.id }).from(patients).where(eq(patients.id, patientId));
       if (!p) throw new ApiError(404, 'patient_not_found', `Patient ${patientId} not found`);
     } else if (input.patient) {
-      // First visit: register the patient, or reuse the record if the phone is already known.
+      // First visit: register the patient. A known phone is reused only for the same person (same birth date),
+      // so nobody books under, or overwrites, another patient's record by typing their number.
       const phone = `+${normalizePhone(input.patient.phone)}`;
-      const [p] = await tx
+      const [created] = await tx
         .insert(patients)
         .values({ ...input.patient, phone })
-        .onConflictDoUpdate({ target: patients.phone, set: { phone } })
+        .onConflictDoNothing({ target: patients.phone })
         .returning({ id: patients.id });
-      patientId = p!.id;
+      if (created) {
+        patientId = created.id;
+      } else {
+        const [known] = await tx
+          .select({ id: patients.id, birthDate: patients.birthDate })
+          .from(patients)
+          .where(eq(patients.phone, phone));
+        if (!known || known.birthDate !== input.patient.birthDate) {
+          throw new ApiError(409, 'patient_mismatch', 'This phone is registered to a patient with another birth date');
+        }
+        patientId = known.id;
+      }
     }
 
     const [a] = await tx.insert(appointments).values({ slotId: input.slotId, patientId: patientId! }).returning({ id: appointments.id });
