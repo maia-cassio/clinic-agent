@@ -66,7 +66,7 @@ clinic-agent/
 
 ## Roadmap
 
-- **Marco 1 (semana 1) — ✅ concluído (falta validar `docker compose up` numa máquina com Docker):** monorepo, Postgres no Docker, schema + seed, API com `GET /slots`, MCP server com
+- **Marco 1 (semana 1) — ✅ concluído:** monorepo, Postgres no Docker, schema + seed, API com `GET /slots`, MCP server com
   `find_available_slots` testado no Claude Desktop / MCP Inspector.
 - **Marco 2:** agente + web chat com fluxo completo de agendamento.
 - **Marco 3:** confirmação ativa D-1 (job agendado) + adaptador WhatsApp (Evolution API).
