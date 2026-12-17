@@ -69,7 +69,7 @@ clinic-agent/
 - **Marco 1 (semana 1) — ✅ concluído:** monorepo, Postgres no Docker, schema + seed, API com `GET /slots`, MCP server com
   `find_available_slots` testado no Claude Desktop / MCP Inspector.
 - **Marco 2 — ✅ concluído:** agente + web chat com fluxo completo de agendamento.
-- **Marco 3:** confirmação ativa D-1 (job agendado) + adaptador WhatsApp (Evolution API).
+- **Marco 3 — ✅ concluído:** confirmação ativa D-1 (job agendado) + adaptador WhatsApp (Evolution API).
 - **Marco 4:** dashboard (conversas, agenda, taxa de confirmação, custo por atendimento), evals no GitHub Actions,
   deploy, README com GIF de demo.
 - **v2:** voz, multi-clínica, lembretes de retorno, adapter Google Calendar.
