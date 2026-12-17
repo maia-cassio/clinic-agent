@@ -57,6 +57,7 @@ const provider: ScheduleProvider = {
   confirmAppointment: vi.fn(),
 };
 
+const approvalSecret = 'test-approval-secret';
 const userMessage = (text: string): UIMessage => ({ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] });
 
 let clinic: Awaited<ReturnType<typeof connectClinicTools>>;
@@ -78,7 +79,7 @@ describe('buildInstructions', () => {
 describe('respond', () => {
   it('exposes the six MCP tools plus transfer_to_human to the model', async () => {
     const model = scriptedModel([textStep('Olá!')]);
-    const result = await respond({ model, clinicTools: clinic.tools }, [userMessage('oi')]);
+    const result = await respond({ model, clinicTools: clinic.tools, approvalSecret }, [userMessage('oi')]);
     await result.consumeStream?.();
     await result.text;
     const tools = (model.doStreamCalls[0]!.tools ?? []).map((t) => t.name).sort();
@@ -95,7 +96,7 @@ describe('respond', () => {
 
   it('runs a tool through the MCP server and continues to a final answer', async () => {
     const model = scriptedModel([toolCallStep('search_patient', { phone: '(11) 90000-0001' }), textStep('Encontrei seu cadastro, Lucas.')]);
-    const deps: AgentDeps = { model, clinicTools: clinic.tools, now: () => new Date('2026-12-17T12:00:00Z') };
+    const deps: AgentDeps = { model, clinicTools: clinic.tools, approvalSecret, now: () => new Date('2026-12-17T12:00:00Z') };
     const result = await respond(deps, [userMessage('Meu telefone é (11) 90000-0001')]);
 
     expect(await result.text).toBe('Encontrei seu cadastro, Lucas.');
@@ -111,7 +112,7 @@ describe('respond', () => {
       toolCallStep('transfer_to_human', { reason: 'medical_question', summary: 'Paciente pergunta sobre dose de remédio' }),
       textStep('Vou te passar para a equipe.'),
     ]);
-    const result = await respond({ model, clinicTools: clinic.tools }, [userMessage('Posso tomar 2 comprimidos?')]);
+    const result = await respond({ model, clinicTools: clinic.tools, approvalSecret }, [userMessage('Posso tomar 2 comprimidos?')]);
     expect(await result.text).toBe('Vou te passar para a equipe.');
     expect(spy).toHaveBeenCalledWith(expect.stringContaining('[handoff] medical_question'));
     spy.mockRestore();
@@ -119,7 +120,7 @@ describe('respond', () => {
 });
 
 describe('POST /chat', () => {
-  const app = buildApp({ model: scriptedModel([textStep('Olá! Como posso ajudar?')]), clinicTools: {} });
+  const app = buildApp({ model: scriptedModel([textStep('Olá! Como posso ajudar?')]), clinicTools: {}, approvalSecret });
   afterAll(() => app.close());
 
   it('streams the reply as a UI message stream', async () => {
@@ -146,7 +147,7 @@ describe('schedule changes need the patient\'s confirmation', () => {
 
   it('pauses a booking for approval, with a readable summary, without booking', async () => {
     const model = scriptedModel([search, find, toolCallStep('book_appointment', { slotId: 42, patientId: 1 }), textStep('unused')]);
-    const result = await respond({ model, clinicTools: clinic.tools }, [userMessage('Quero às 9h')]);
+    const result = await respond({ model, clinicTools: clinic.tools, approvalSecret }, [userMessage('Quero às 9h')]);
     const content = await result.content;
     const request = content.find((p) => p.type === 'tool-approval-request' && !p.isAutomatic) as { reason?: string } | undefined;
     expect(request).toBeDefined();
@@ -156,7 +157,7 @@ describe('schedule changes need the patient\'s confirmation', () => {
 
   it('denies booking a slot the tools never returned, so the agent cannot invent times', async () => {
     const model = scriptedModel([search, toolCallStep('book_appointment', { slotId: 999, patientId: 1 }), textStep('Vou buscar os horários.')]);
-    const result = await respond({ model, clinicTools: clinic.tools }, [userMessage('Marca amanhã 9h')]);
+    const result = await respond({ model, clinicTools: clinic.tools, approvalSecret }, [userMessage('Marca amanhã 9h')]);
     expect(await result.text).toBe('Vou buscar os horários.');
     // Denied automatically: no confirmation card reaches the patient.
     expect((await result.content).some((p) => p.type === 'tool-approval-request' && !p.isAutomatic)).toBe(false);
@@ -169,7 +170,8 @@ describe('schedule changes need the patient\'s confirmation', () => {
 
     it('lets read-only tools through', () => {
       expect(clinicToolApproval('find_available_slots', {}, [], tz)).toBeUndefined();
-      expect(clinicToolApproval('confirm_appointment', { appointmentId: 7 }, [], tz)).toBeUndefined();
+      expect(clinicToolApproval('confirm_appointment', { appointmentId: 7 }, seen, tz)).toBeUndefined();
+      expect(clinicToolApproval('confirm_appointment', { appointmentId: 7 }, [], tz)).toMatchObject({ type: 'denied' });
     });
 
     it('summarizes reschedules and cancellations from what was shown', () => {
@@ -182,6 +184,22 @@ describe('schedule changes need the patient\'s confirmation', () => {
 
     it('denies changes to appointments that were never looked up', () => {
       expect(clinicToolApproval('cancel_appointment', { appointmentId: 8 }, seen, tz)).toMatchObject({ type: 'denied' });
+    });
+
+    it('on WhatsApp, only lets the sender look up and change their own appointments', () => {
+      const own = '5511900000001'; // Lucas, who owns appointment 7
+      const other = '5511900000009';
+      expect(clinicToolApproval('search_patient', { phone: '(11) 90000-0001' }, [], tz, own)).toBeUndefined();
+      expect(clinicToolApproval('search_patient', { phone: other }, [], tz, own)).toMatchObject({ type: 'denied' });
+      expect(clinicToolApproval('search_patient', { name: 'Mariana' }, [], tz, own)).toMatchObject({ type: 'denied' });
+      expect(clinicToolApproval('cancel_appointment', { appointmentId: 7 }, seen, tz, own)).toMatchObject({ type: 'user-approval' });
+      expect(clinicToolApproval('cancel_appointment', { appointmentId: 7 }, seen, tz, other)).toMatchObject({ type: 'denied' });
+      expect(clinicToolApproval('confirm_appointment', { appointmentId: 7 }, seen, tz, other)).toMatchObject({ type: 'denied' });
+      const kid = { name: 'Ana Nova', phone: other, birthDate: '2019-01-01' };
+      expect(clinicToolApproval('book_appointment', { slotId: 50, newPatient: kid }, seen, tz, own)).toMatchObject({ type: 'denied' });
+      expect(clinicToolApproval('book_appointment', { slotId: 50, newPatient: { ...kid, phone: own } }, seen, tz, own)).toMatchObject({
+        type: 'user-approval',
+      });
     });
 
     it('accepts a first-time patient by name', () => {

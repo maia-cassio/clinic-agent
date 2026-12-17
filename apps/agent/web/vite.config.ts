@@ -6,5 +6,5 @@ export default defineConfig({
   root: import.meta.dirname,
   plugins: [react(), tailwindcss()],
   build: { outDir: 'dist', emptyOutDir: true },
-  server: { port: 5173, proxy: { '/chat': 'http://localhost:3000' } },
+  server: { port: 5173, proxy: { '/chat': 'http://localhost:3000', '/simulator': 'http://localhost:3000' } },
 });

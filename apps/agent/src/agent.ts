@@ -39,7 +39,7 @@ export const transferToHuman = tool({
     reason: z.enum(['medical_question', 'emergency', 'patient_request', 'out_of_scope']),
     summary: z.string().describe('One-sentence summary for the staff, in Portuguese'),
   }),
-  // shortcut: only logs; a real handoff (queue/notification) comes with the WhatsApp channel in Milestone 3.
+  // shortcut: only logs; a staff inbox for handoffs comes with the dashboard (Milestone 4).
   execute: async ({ reason, summary }) => {
     console.info(`[handoff] ${reason}: ${summary}`);
     return { transferred: true };
@@ -49,16 +49,19 @@ export const transferToHuman = tool({
 export interface AgentDeps {
   model: LanguageModel;
   clinicTools: Awaited<ReturnType<typeof connectClinicTools>>['tools'];
+  /** HMAC key that signs approval requests, so a forged or edited approval is rejected before any tool runs. */
+  approvalSecret: string;
   now?: () => Date;
 }
 
 const MAX_STEPS = 8; // enough for identify -> find slots -> book in one turn, with room for a retry
 
-export async function respond(deps: AgentDeps, messages: UIMessage[], abortSignal?: AbortSignal) {
-  // Structured tool outputs (slots, patients, appointments) the approval guardrail can check against: those in the
-  // UI history plus those produced in this request. Model messages only carry the text version of MCP results.
-  // The history comes from the client, so this guards against model mistakes; the API still enforces availability.
-  const observed: unknown[] = [messages];
+/**
+ * Settings shared by the web chat and WhatsApp. The guardrail only lets the model act on slots, patients and
+ * appointments in `observed`: what the conversation already showed, plus every tool output of this turn, which is
+ * appended to it (model messages only carry the text version of MCP results, so they're captured here).
+ */
+export function turnSettings(deps: AgentDeps, observed: unknown[], whatsappPhone?: string) {
   const clinicTools = { ...deps.clinicTools };
   for (const [name, t] of Object.entries(clinicTools)) {
     const execute = t.execute!;
@@ -72,15 +75,24 @@ export async function respond(deps: AgentDeps, messages: UIMessage[], abortSigna
     } as typeof t;
   }
 
-  return streamText({
+  return {
     model: deps.model,
-    instructions: buildInstructions({ now: deps.now?.() ?? new Date(), timeZone: env.timeZone, clinicName: env.clinicName }),
-    messages: await convertToModelMessages(messages),
+    instructions: buildInstructions({
+      now: deps.now?.() ?? new Date(),
+      timeZone: env.timeZone,
+      clinicName: env.clinicName,
+      whatsappPhone,
+    }),
     tools: { ...clinicTools, transfer_to_human: transferToHuman },
     stopWhen: isStepCount(MAX_STEPS),
-    toolApproval: ({ toolCall }) =>
-      clinicToolApproval(toolCall.toolName, toolCall.input as Record<string, unknown>, observed, env.timeZone),
-    providerOptions: { anthropic: { effort: 'medium' } },
-    abortSignal,
-  });
+    toolApproval: ({ toolCall }: { toolCall: { toolName: string; input: unknown } }) =>
+      clinicToolApproval(toolCall.toolName, toolCall.input as Record<string, unknown>, observed, env.timeZone, whatsappPhone),
+    experimental_toolApprovalSecret: deps.approvalSecret,
+    providerOptions: { anthropic: { effort: 'medium' as const } },
+  };
+}
+
+/** Web chat turn: the browser keeps the history and sends it whole each time. */
+export async function respond(deps: AgentDeps, messages: UIMessage[], abortSignal?: AbortSignal) {
+  return streamText({ ...turnSettings(deps, [messages]), messages: await convertToModelMessages(messages), abortSignal });
 }

@@ -35,24 +35,40 @@ function collectSeen(observed: unknown) {
 
 type Decision = { type: 'user-approval'; reason: string } | { type: 'denied'; reason: string } | undefined;
 
+/** Digits with Brazil's country code, so "(11) 90000-0001", "+5511900000001" and "5511900000001" compare equal. */
+export function phoneKey(phone: string) {
+  const digits = phone.replace(/\D/g, '');
+  return digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+}
+
 /**
- * Deterministic guardrail for changes to the schedule: the patient must approve each one in the UI, and the
- * agent may only act on slots and appointments the tools actually returned in this conversation.
+ * Deterministic guardrail for the clinic tools. Changes to the schedule need the patient's approval, and the agent may
+ * only act on slots and appointments the tools actually returned in this conversation. On WhatsApp (`ownerPhone` set)
+ * the sender may also only look up and change appointments of their own number.
  */
 export function clinicToolApproval(
   toolName: string,
   input: Record<string, unknown>,
   observed: unknown,
   timeZone: string,
+  ownerPhone?: string,
 ): Decision {
-  if (!CHANGES.has(toolName)) return undefined;
-  const seen = collectSeen(observed);
   const deny = (reason: string): Decision => ({ type: 'denied', reason });
+  const owns = (phone: unknown) => !ownerPhone || (typeof phone === 'string' && phoneKey(phone) === phoneKey(ownerPhone));
+  const NOT_YOURS = 'On WhatsApp you can only act on appointments of the number the patient is writing from.';
+
+  if (toolName === 'search_patient') {
+    return owns(input.phone) ? undefined : deny('On WhatsApp, search only by the number the patient is writing from.');
+  }
+  if (!CHANGES.has(toolName) && toolName !== 'confirm_appointment') return undefined;
+  const seen = collectSeen(observed);
+  const phoneOfPatient = (id: number) => seen.patients.get(id)?.phone;
 
   if (toolName === 'book_appointment') {
     const slot = seen.slots.get(Number(input.slotId));
     if (!slot) return deny('This slot was not returned by find_available_slots in this conversation. Look up slots first.');
-    const newPatient = input.newPatient as { name?: string } | undefined;
+    const newPatient = input.newPatient as { name?: string; phone?: string } | undefined;
+    if (!owns(newPatient ? newPatient.phone : phoneOfPatient(Number(input.patientId)))) return deny(NOT_YOURS);
     const patientName = newPatient?.name ?? seen.patients.get(Number(input.patientId))?.name;
     if (!patientName) return deny('Unknown patient. Identify the patient with search_patient, or pass newPatient.');
     return {
@@ -63,6 +79,10 @@ export function clinicToolApproval(
 
   const appt = seen.appointments.get(Number(input.appointmentId));
   if (!appt) return deny('This appointment was not returned by search_patient in this conversation. Look it up first.');
+  if (!owns(phoneOfPatient(appt.patient.id))) return deny(NOT_YOURS);
+
+  // Confirming attendance changes nothing the patient could regret, so it needs no extra approval.
+  if (toolName === 'confirm_appointment') return undefined;
 
   if (toolName === 'reschedule_appointment') {
     const slot = seen.slots.get(Number(input.newSlotId));

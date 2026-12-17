@@ -15,5 +15,35 @@ services:
       timeout: 3s
       retries: 20
 
+  # Optional: real WhatsApp through Evolution API (unofficial). Start with: docker compose --profile whatsapp up -d
+  evolution:
+    profiles: [whatsapp]
+    image: evoapicloud/evolution-api:latest # shortcut: unpinned; pin a tested version before any real deployment
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      SERVER_URL: http://localhost:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-} # set it in .env before using this profile
+      DATABASE_PROVIDER: postgresql
+      # Same Postgres, its own schema, apart from the clinic and agent tables.
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-clinic}:${POSTGRES_PASSWORD:-clinic}@db:5432/${POSTGRES_DB:-clinic}?schema=evolution_api
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis:6379/6
+      CACHE_LOCAL_ENABLED: "false"
+    ports:
+      - "8080:8080"
+    volumes:
+      - evolution-instances:/evolution/instances
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # lets the webhook reach the agent running on the host
+
+  redis:
+    profiles: [whatsapp]
+    image: redis:7-alpine
+
 volumes:
   db-data:
+  evolution-instances:

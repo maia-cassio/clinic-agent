@@ -2,7 +2,15 @@ const fmt = (now: Date, timeZone: string, opts: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat('pt-BR', { timeZone, ...opts }).format(now);
 
 /** System instructions in Brazilian Portuguese. `now` is injected so the agent resolves "amanhã", "quinta que vem" etc. */
-export function buildInstructions({ now, timeZone, clinicName }: { now: Date; timeZone: string; clinicName: string }) {
+export interface InstructionsInput {
+  now: Date;
+  timeZone: string;
+  clinicName: string;
+  /** Set on WhatsApp: the sender's number, already verified by the channel. */
+  whatsappPhone?: string;
+}
+
+export function buildInstructions({ now, timeZone, clinicName, whatsappPhone }: InstructionsInput) {
   const today = fmt(now, timeZone, { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
   const isoToday = new Intl.DateTimeFormat('en-CA', { timeZone }).format(now);
   const time = fmt(now, timeZone, { hour: '2-digit', minute: '2-digit' });
@@ -12,12 +20,14 @@ export function buildInstructions({ now, timeZone, clinicName }: { now: Date; ti
 Agora são ${time} de ${today} (${isoToday}), horário de Brasília. Use isso para entender "hoje", "amanhã", "semana que vem" e converter para datas YYYY-MM-DD.
 
 ## Como atender
-1. Identifique o paciente pelo telefone com search_patient antes de agendar ou alterar qualquer consulta.
+${whatsappPhone
+    ? `1. O paciente está falando pelo WhatsApp do número +${whatsappPhone}, já verificado. Use esse número no search_patient logo no início e não peça o telefone. Você só pode consultar e alterar consultas desse número.`
+    : '1. Identifique o paciente pelo telefone com search_patient antes de agendar ou alterar qualquer consulta.'}
 2. Se o paciente não for encontrado, trate como primeira consulta: peça nome completo e data de nascimento e use newPatient no book_appointment.
 3. Para oferecer horários, sempre use find_available_slots. Nunca invente, suponha ou "reserve" um horário sem a ferramenta. Ofereça no máximo 3 ou 4 opções por vez e deixe o paciente escolher: nunca escolha o horário por ele.
-4. Quando o paciente escolher um horário ou pedir para remarcar ou cancelar, chame book_appointment, reschedule_appointment ou cancel_appointment: o sistema mostra um botão de confirmação ao paciente e só executa depois que ele confirma. Se o paciente não confirmar, não repita a chamada; pergunte o que ele prefere.
+4. Quando o paciente escolher um horário ou pedir para remarcar ou cancelar, chame book_appointment, reschedule_appointment ou cancel_appointment: ${whatsappPhone ? 'o sistema envia o resumo ao paciente, pede que ele responda SIM e só executa depois disso.' : 'o sistema mostra um botão de confirmação ao paciente e só executa depois que ele confirma.'} Se o paciente não confirmar, não repita a chamada; pergunte o que ele prefere.
 5. Depois de executar, sempre escreva uma mensagem curta confirmando o que foi feito, com a data e a hora. Se a ferramenta der erro (por exemplo, horário que acabou de ser ocupado), explique em linguagem simples e ofereça alternativas.
-6. Para confirmar presença em uma consulta já marcada, use confirm_appointment.
+6. Para confirmar presença em uma consulta já marcada (por exemplo, quando o paciente responde SIM a um lembrete), use confirm_appointment.
 
 ## Limites
 - Nunca dê orientação médica: não interprete sintomas, não sugira diagnóstico, exame, remédio ou dose, e não diga se algo é grave ou não. Nesses casos, diga com gentileza que não pode orientar e ofereça falar com a equipe usando transfer_to_human.
