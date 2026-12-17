@@ -15,7 +15,7 @@ All data is 100% fictitious. No real clinic, ERP or patient is involved.
  Web chat (React)                 Claude Desktop / MCP Inspector
       │ POST /chat (UI message stream)        │ MCP (stdio)
       ▼                                       │
- apps/agent ── Vercel AI SDK ── LLM (Anthropic | OpenAI)
+ apps/agent ── Vercel AI SDK ── LLM (Anthropic | OpenAI | Google)
       │ MCP (in-memory transport)             │
       ▼                                       ▼
  packages/mcp-server ── ScheduleProvider ──► HttpScheduleProvider
@@ -39,19 +39,20 @@ MCP transport (same protocol, no extra process).
 implementation. To plug in a real clinic ERP (or Google Calendar), implement `ScheduleProvider` against it and pass
 it to `createServer()` — the tools and the agent don't change.
 
-**Provider-agnostic LLM.** `LLM_PROVIDER=anthropic|openai` and `LLM_MODEL` pick the model
-(default `claude-sonnet-5-5`).
+**Provider-agnostic LLM.** `LLM_PROVIDER=anthropic|openai|google` and `LLM_MODEL` pick the model
+(defaults: `claude-sonnet-5-5`, `gpt-5`, `gemini-3.5-flash-lite`). To try it for free, use `google` with a
+[Google AI Studio](https://aistudio.google.com/apikey) key.
 
 **Stack:** TypeScript (strict), pnpm workspaces + Turborepo, Fastify, Drizzle ORM + drizzle-kit, Postgres 16,
 zod, `@modelcontextprotocol/sdk`, Vercel AI SDK, React + Vite + Tailwind, Vitest.
 
 ## Running locally
 
-Requirements: Node ≥ 22, pnpm 10, Docker, and an Anthropic or OpenAI API key.
+Requirements: Node ≥ 22, pnpm 10, Docker, and an API key for Anthropic, OpenAI or Google (Google AI Studio has a free tier).
 
 ```bash
 pnpm install
-cp .env.example .env      # then set ANTHROPIC_API_KEY (or LLM_PROVIDER=openai + OPENAI_API_KEY)
+cp .env.example .env      # set LLM_PROVIDER and that provider's API key
 pnpm db:up                # docker compose up -d --wait (Postgres 16)
 pnpm db:migrate
 pnpm db:seed              # 3 specialties, 5 professionals, 20 patients, 2 weeks of slots
@@ -76,8 +77,10 @@ Guardrails:
 
 - **No medical advice.** Symptoms, medication and "is this serious?" questions are declined and handed to the staff
   with `transfer_to_human`; emergencies are pointed to SAMU (192).
-- **Confirm before acting.** The agent summarizes patient, professional, date and time and waits for a clear "yes"
-  before booking, rescheduling or cancelling.
+- **Confirm before acting, in code.** Booking, rescheduling and cancelling go through the AI SDK's tool approval:
+  the stream pauses and the chat shows a card with the patient, professional, date and time; the tool runs only after
+  the patient clicks *Confirmar* (see `apps/agent/src/approval.ts`). The summary is built from tool results, not
+  from model text, and calls on slots or appointments no tool returned in the conversation are denied outright.
 - **Never invent times.** Slots only come from `find_available_slots`; the API enforces availability anyway
   (atomic slot claim, `409` on conflicts), and the agent explains the error and offers alternatives.
 - **Minimal data.** Only phone, full name and birth date are asked for.
@@ -134,7 +137,7 @@ To inspect the tools directly: `pnpm --filter @clinic-agent/mcp-server inspect` 
 ## Roadmap
 
 - [x] **Milestone 1** — monorepo, Postgres in Docker, schema + seed, `GET /slots`, MCP `find_available_slots`
-- [ ] **Milestone 2** — agent + web chat with the full booking flow
+- [x] **Milestone 2** — agent + web chat with the full booking flow (book, reschedule, cancel, confirm, first visit, handoff)
 - [ ] **Milestone 3** — proactive D-1 confirmation job + WhatsApp adapter (Evolution API)
 - [ ] **Milestone 4** — dashboard (conversations, cost per conversation), evals in GitHub Actions, deploy, demo GIF
 - [ ] **v2** — voice, multi-clinic, follow-up reminders, Google Calendar adapter
@@ -148,7 +151,8 @@ This project only ever handles fictitious data. A production deployment would pr
 - The web chat self-hosts its font instead of loading it from a third-party CDN, so no patient IP leaks to it.
 - Conversations are not stored yet; when they are (Milestone 4), retention and access rules will be documented here.
 - Conversation content is sent to the configured LLM provider; a real deployment needs a data processing agreement
-  with it and a privacy notice for patients.
+  with it and a privacy notice for patients. Free tiers such as Google AI Studio's may use content to improve the
+  provider's models, which is acceptable here only because every record is fictitious.
 
 ## License
 
