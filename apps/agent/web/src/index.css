@@ -1,0 +1,47 @@
+@import '@fontsource/atkinson-hyperlegible/latin-400.css';
+@import '@fontsource/atkinson-hyperlegible/latin-700.css';
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --color-ink: #1f3a5f;
+  --color-paper: #f7fafb;
+  --color-mist: #d6e2ea;
+  --color-slate: #5b7083;
+  --color-sun: #f2c14e;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Perforation between the appointment ticket and its stub. */
+.perforation {
+  background-image: radial-gradient(circle at center, var(--color-paper) 4px, transparent 4.5px);
+  background-size: 100% 14px;
+  background-repeat: repeat-y;
+}
+
+@keyframes pulse-dot {
+  50% {
+    opacity: 0.25;
+  }
+}
+.pulse-dot {
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot {
+    animation: none;
+  }
+}

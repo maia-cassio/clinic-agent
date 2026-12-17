@@ -1,0 +1,37 @@
+{
+  "name": "@clinic-agent/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "build": "tsc -p tsconfig.json && vite build --config web/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json",
+    "test": "vitest run",
+    "dev:web": "vite --config web/vite.config.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.123",
+    "@ai-sdk/mcp": "^2.0.117",
+    "@ai-sdk/openai": "^4.0.138",
+    "@clinic-agent/mcp-server": "workspace:*",
+    "@fastify/static": "^11.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ai": "^7.1.10",
+    "fastify": "^5.12.10",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@ai-sdk/react": "^4.0.206",
+    "@fontsource/atkinson-hyperlegible": "^5.3.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.4"
+  }
+}

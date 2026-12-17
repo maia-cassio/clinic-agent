@@ -13,10 +13,14 @@
     "db:up": "docker compose up -d --wait",
     "db:migrate": "pnpm --filter @clinic-agent/api db:migrate",
     "db:seed": "pnpm --filter @clinic-agent/api db:seed",
-    "dev:api": "pnpm --filter @clinic-agent/api dev"
+    "dev:api": "pnpm --filter @clinic-agent/api dev",
+    "dev:agent": "turbo run build --filter=@clinic-agent/mcp-server && pnpm --filter @clinic-agent/agent dev",
+    "dev:web": "pnpm --filter @clinic-agent/agent dev:web"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
