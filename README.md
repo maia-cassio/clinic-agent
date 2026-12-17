@@ -1,14 +1,13 @@
 # clinic-agent
 
 [![CI](https://github.com/maia-cassio/clinic-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/maia-cassio/clinic-agent/actions/workflows/ci.yml)
-[![Agent evals](https://github.com/maia-cassio/clinic-agent/actions/workflows/evals.yml/badge.svg)](https://github.com/maia-cassio/clinic-agent/actions/workflows/evals.yml)
 
 An open-source **AI front-desk agent for medical clinics**: it books, confirms, reschedules and cancels
 appointments through conversation (web chat → WhatsApp → voice), using its own **MCP server** on top of a
 **fictitious clinic API**. Patients talk to it in Brazilian Portuguese.
 
 > Status: **Milestone 4** — web chat, WhatsApp, D-1 reminders, a staff dashboard with cost per conversation, LLM evals
-> in GitHub Actions and a one-container deploy. See [Roadmap](#roadmap).
+> in GitHub Actions and a one-container deploy. To build something similar, see [Reusing it](#reusing-it).
 
 ![A patient books a dermatology appointment in the web chat, confirms the summary card, and the staff dashboard shows the D-1 confirmation rate](docs/demo.gif)
 
@@ -162,11 +161,13 @@ pnpm --filter @clinic-agent/evals eval    # all cases; add a name fragment to ru
 ```
 
 In GitHub Actions, [`ci.yml`](.github/workflows/ci.yml) runs typecheck, tests and build on every push (free, mocked
-model). [`evals.yml`](.github/workflows/evals.yml) runs the evals nightly and on demand (*Actions → Agent evals → Run
-workflow*), with the provider key stored as a repository secret. LLM answers vary, so the gate is a pass rate
+model). [`evals.yml`](.github/workflows/evals.yml) runs the evals on demand (*Actions → Agent evals → Run workflow*),
+with the provider key stored as a repository secret. LLM answers vary, so the gate is a pass rate
 (`EVAL_MIN_PASS_RATE`, 80% by default), and the run summary lists each failure.
 
-## Deploy (Render + Neon, free)
+## Deploy your own copy (optional)
+
+There is no hosted demo: run it locally, or put your own copy online.
 
 One Docker image runs the API (internal) and the agent ([`Dockerfile`](Dockerfile)), and
 [`render.yaml`](render.yaml) describes the service.
@@ -175,14 +176,28 @@ One Docker image runs the API (internal) and the agent ([`Dockerfile`](Dockerfil
 2. On [Render](https://render.com): *New → Blueprint*, pick this repository, and fill `DATABASE_URL` and
    `GOOGLE_GENERATIVE_AI_API_KEY` when asked. `DASHBOARD_PASSWORD` and `TOOL_APPROVAL_SECRET` are generated: read
    the password in the service's *Environment* tab.
-3. Every start migrates and reseeds the fictitious data, so the demo always has future slots.
+3. Every start migrates and reseeds the fictitious data, so there are always future slots.
 
-Public demo protection: each visitor IP may send `RATE_LIMIT_PER_IP` messages per 10 minutes and all visitors
+If it is public, the chat protects your LLM quota: each visitor IP may send `RATE_LIMIT_PER_IP` messages per 10 minutes and all visitors
 together `DAILY_MESSAGE_LIMIT` per day; past that the chat explains the limit instead of calling the model.
 
 Known limits of the free setup: the service sleeps after 15 idle minutes (the first visit takes about a minute, and
 the 09:00 reminder job only runs while it is awake), and the free Gemini model sometimes answers *503: high demand*
 mid-reply, which the chat shows as "try again". A paid model or plan removes both.
+
+## Reusing it
+
+MIT licensed: copy it, fork it, take only the parts you need. The pieces are meant to work on their own:
+
+| You want to... | Start from |
+|---|---|
+| Use your own scheduling system (ERP, Google Calendar) | Implement `ScheduleProvider` in [`packages/mcp-server/src/provider.ts`](packages/mcp-server/src/provider.ts); the tools and the agent stay as they are |
+| Change what the agent says, or adapt it to another business | The prompt in [`apps/agent/src/prompt.ts`](apps/agent/src/prompt.ts), and the eval cases in [`packages/evals/cases`](packages/evals/cases) to check it |
+| Make the model confirm before acting, in code | [`apps/agent/src/approval.ts`](apps/agent/src/approval.ts) (AI SDK tool approval with summaries built from tool results) |
+| Add another chat channel (Telegram, WhatsApp Cloud API) | The `Channel` interface in [`apps/agent/src/channels.ts`](apps/agent/src/channels.ts) and the turn handler in [`apps/agent/src/whatsapp.ts`](apps/agent/src/whatsapp.ts) |
+| Track LLM cost per conversation | [`apps/agent/src/pricing.ts`](apps/agent/src/pricing.ts) and `recordTurn` in [`apps/agent/src/agent.ts`](apps/agent/src/agent.ts) |
+| Test an agent against a real model without an LLM judge | [`packages/evals`](packages/evals) |
+| Expose your own API to Claude Desktop | [`packages/mcp-server`](packages/mcp-server) |
 
 ## The agent
 
@@ -258,7 +273,7 @@ To inspect the tools directly: `pnpm --filter @clinic-agent/mcp-server inspect` 
 - [x] **Milestone 1** — monorepo, Postgres in Docker, schema + seed, `GET /slots`, MCP `find_available_slots`
 - [x] **Milestone 2** — agent + web chat with the full booking flow (book, reschedule, cancel, confirm, first visit, handoff)
 - [x] **Milestone 3** — proactive D-1 confirmation job + WhatsApp adapter (Evolution API) + WhatsApp simulator
-- [x] **Milestone 4** — dashboard (conversations, agenda, confirmation rate, cost per conversation), evals in GitHub Actions, Docker/Render deploy, demo GIF
+- [x] **Milestone 4** — dashboard (conversations, agenda, confirmation rate, cost per conversation), evals in GitHub Actions, Docker image + Render blueprint, demo GIF
 - [ ] **v2** — voice, multi-clinic, follow-up reminders, Google Calendar adapter
 
 ## LGPD considerations

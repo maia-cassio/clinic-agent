@@ -1,6 +1,7 @@
 name: Agent evals
 
-# Runs the YAML cases in packages/evals against a real LLM. Not on every push: it costs quota and LLM answers vary.
+# Runs the YAML cases in packages/evals against a real LLM, on demand (Actions → Agent evals → Run workflow).
+# Not on every push: it costs quota and LLM answers vary. Needs the provider's API key as a repository secret.
 on:
   workflow_dispatch:
     inputs:
@@ -9,8 +10,6 @@ on:
         type: choice
         options: [google, anthropic, openai]
         default: google
-  schedule:
-    - cron: '0 6 * * *' # 03:00 in São Paulo
 
 permissions:
   contents: read
