@@ -10,7 +10,9 @@ import {
   cancelAppointment,
   claimReminder,
   confirmAppointment,
+  confirmationReport,
   dueReminders,
+  listAppointments,
   rescheduleAppointment,
   searchPatients,
 } from './scheduling.js';
@@ -120,6 +122,18 @@ export function buildApp(db: Db) {
   app.get('/reminders/due', async (req) => ({
     appointments: await dueReminders(db, z.object({ date: isoDate }).parse(req.query).date, env.timeZone),
   }));
+  const range = z
+    .object({ from: isoDate, to: isoDate })
+    .refine((r) => r.from <= r.to, 'from must be on or before to')
+    .refine((r) => (Date.parse(r.to) - Date.parse(r.from)) / 86_400_000 <= 62, 'at most 62 days');
+  app.get('/appointments', async (req) => {
+    const { from, to } = range.parse(req.query);
+    return { timeZone: env.timeZone, appointments: await listAppointments(db, from, to, env.timeZone) };
+  });
+  app.get('/reports/confirmations', async (req) => {
+    const { from, to } = range.parse(req.query);
+    return confirmationReport(db, from, to, env.timeZone);
+  });
   app.post('/appointments/:id/reminder', async (req) => claimReminder(db, idParam.parse(req.params).id));
 
   return app;

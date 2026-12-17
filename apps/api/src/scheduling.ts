@@ -236,3 +236,43 @@ export async function claimReminder(db: Db, id: number) {
   }
   return getAppointment(db, id);
 }
+
+/** Appointments between two local dates (inclusive), for the dashboard agenda. Includes canceled ones. */
+export async function listAppointments(db: Db, from: string, to: string, timeZone: string) {
+  const dayStart = (d: string) => sql`(${d}::date)::timestamp at time zone ${timeZone}`;
+  const rows = await appointmentView(db)
+    .where(and(gte(scheduleSlots.startsAt, dayStart(from)), lt(scheduleSlots.startsAt, sql`${dayStart(to)} + interval '1 day'`)))
+    .orderBy(asc(scheduleSlots.startsAt), asc(appointments.id))
+    .limit(500);
+  return rows.map(toAppointment);
+}
+
+/**
+ * D-1 confirmation rate for reminders sent between two local dates: of those appointments, how many the patient
+ * confirmed (canceled and rescheduled are counted apart, since both are useful answers too).
+ */
+export async function confirmationReport(db: Db, from: string, to: string, timeZone: string) {
+  const dayStart = (d: string) => sql`(${d}::date)::timestamp at time zone ${timeZone}`;
+  const rows = await db
+    .select({ status: appointments.status, count: sql<number>`count(*)::int` })
+    .from(appointments)
+    .innerJoin(scheduleSlots, eq(scheduleSlots.id, appointments.slotId))
+    .where(
+      and(
+        gte(appointments.reminderSentAt, dayStart(from)),
+        lt(appointments.reminderSentAt, sql`${dayStart(to)} + interval '1 day'`),
+      ),
+    )
+    .groupBy(appointments.status);
+  const byStatus = Object.fromEntries(rows.map((r) => [r.status, r.count])) as Record<string, number>;
+  const reminded = rows.reduce((n, r) => n + r.count, 0);
+  const confirmed = byStatus.confirmed ?? 0;
+  return {
+    reminded,
+    confirmed,
+    canceled: byStatus.canceled ?? 0,
+    rescheduled: byStatus.rescheduled ?? 0,
+    noAnswer: (byStatus.scheduled ?? 0) + (byStatus.no_show ?? 0),
+    rate: reminded === 0 ? null : confirmed / reminded,
+  };
+}

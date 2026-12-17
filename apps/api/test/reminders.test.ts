@@ -53,6 +53,41 @@ describe('D-1 reminders', () => {
     expect(ids).not.toContain(canceled.id);
   });
 
+  it('reports the confirmation rate among reminded appointments, and lists the agenda', async () => {
+    // The report counts reminders by the day they were sent (now); the agenda, appointments by their day.
+    const sentFrom = clinicDate(new Date(Date.now() - 86_400_000).toISOString());
+    const sentTo = clinicDate(new Date(Date.now() + 86_400_000).toISOString());
+    const report = async () => (await call('GET', `/reports/confirmations?from=${sentFrom}&to=${sentTo}`)).body;
+    const from = clinicDate(slots[0]!.startsAt);
+    const to = clinicDate(slots.at(-1)!.startsAt);
+    const before = await report();
+
+    const ids: number[] = [];
+    for (const s of slots.slice(10, 13)) {
+      const a = (await call('POST', '/appointments', { slotId: s.id, patientId: 4 })).body;
+      await call('POST', `/appointments/${a.id}/reminder`);
+      ids.push(a.id);
+    }
+    await call('POST', `/appointments/${ids[0]}/confirm`);
+    await call('POST', `/appointments/${ids[1]}/cancel`);
+
+    const after = await report();
+    expect(after.reminded - before.reminded).toBe(3);
+    expect(after.confirmed - before.confirmed).toBe(1);
+    expect(after.canceled - before.canceled).toBe(1);
+    expect(after.noAnswer - before.noAnswer).toBe(1);
+    expect(after.rate).toBeCloseTo(after.confirmed / after.reminded);
+
+    const agenda = (await call('GET', `/appointments?from=${from}&to=${to}`)).body.appointments as Json[];
+    expect(agenda.find((a) => a.id === ids[1])?.status).toBe('canceled');
+    expect(agenda.map((a) => a.startsAt)).toEqual([...agenda.map((a) => a.startsAt)].sort());
+  });
+
+  it('rejects inverted or too long ranges', async () => {
+    expect((await call('GET', '/appointments?from=2026-12-20&to=2026-12-10')).status).toBe(400);
+    expect((await call('GET', '/reports/confirmations?from=2026-01-01&to=2026-12-31')).status).toBe(400);
+  });
+
   it('validates input', async () => {
     expect((await call('GET', '/reminders/due?date=amanha')).status).toBe(400);
     expect((await call('POST', '/appointments/999999/reminder')).status).toBe(404);
