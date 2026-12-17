@@ -181,6 +181,14 @@ One Docker image runs the API (internal) and the agent ([`Dockerfile`](Dockerfil
    the password in the service's *Environment* tab.
 3. Every start migrates and reseeds the fictitious data, so there are always future slots.
 
+To show it inside another site (a portfolio, say), open `/?embed=1` in an iframe: it drops the header and adds tabs
+between the web chat and the WhatsApp simulator. A request to `/health` when your page loads wakes a sleeping free
+instance before the visitor clicks.
+
+```html
+<iframe src="https://YOUR-SERVICE.onrender.com/?embed=1" title="clinic-agent demo" style="width:100%;height:640px;border:0"></iframe>
+```
+
 If it is public, the chat protects your LLM quota: each visitor IP may send `RATE_LIMIT_PER_IP` messages per 10 minutes and all visitors
 together `DAILY_MESSAGE_LIMIT` per day; past that the chat explains the limit instead of calling the model.
 

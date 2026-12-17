@@ -35,7 +35,7 @@ const TICKET_TITLE: Record<Appointment['status'], string> = {
 
 const SUGGESTIONS = ['Quero marcar uma consulta', 'Preciso remarcar minha consulta', 'Quero confirmar minha consulta'];
 
-export function App() {
+export function App({ embed = false }: { embed?: boolean }) {
   const { messages, sendMessage, status, error, addToolApprovalResponse } = useChat({
     transport: new DefaultChatTransport({ api: '/chat' }),
     // After the patient answers a confirmation card, continue the turn automatically.
@@ -70,7 +70,7 @@ export function App() {
 
   return (
     <div className="mx-auto flex h-full max-w-[40rem] flex-col">
-      <header className="flex items-center gap-3 border-b border-mist px-5 py-4">
+      <header className={`flex items-center gap-3 border-b border-mist px-5 py-4 ${embed ? 'hidden' : ''}`}>
         <HorizonMark />
         <div>
           <h1 className="text-lg leading-tight font-bold">Clínica Horizonte</h1>
@@ -139,6 +139,10 @@ function Welcome({ onPick }: { onPick: (text: string) => void }) {
     <div className="pt-6">
       <p className="text-2xl leading-snug font-bold">Olá! Posso marcar, remarcar, cancelar ou confirmar sua consulta.</p>
       <p className="mt-2 text-slate">Para começar, me diga o que precisa. Vou pedir seu telefone e sua data de nascimento para encontrar seu cadastro.</p>
+      <p className="mt-4 rounded-lg border-l-4 border-sun bg-white px-4 py-3 text-sm">
+        Paciente de teste (dados fictícios): telefone <strong>(11) 90000-0001</strong>, nascimento <strong>01/01/1960</strong>.
+        Qualquer outro número vira primeira consulta.
+      </p>
       <div className="mt-6 flex flex-wrap gap-2">
         {SUGGESTIONS.map((s) => (
           <button
