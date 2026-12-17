@@ -4,89 +4,115 @@ An open-source **AI front-desk agent for medical clinics**: it books, confirms, 
 appointments through conversation (web chat → WhatsApp → voice), using its own **MCP server** on top of a
 **fictitious clinic API**. Patients talk to it in Brazilian Portuguese.
 
-> Status: **Milestone 1** — monorepo, Postgres, schema + seed, clinic API (`GET /slots`), and an MCP server
-> with `find_available_slots`. See [Roadmap](#roadmap).
+> Status: **Milestone 2** — agent + web chat with the full booking flow on top of the clinic API and MCP server.
+> See [Roadmap](#roadmap).
 
 All data is 100% fictitious. No real clinic, ERP or patient is involved.
 
 ## Architecture
 
 ```
- Claude Desktop / MCP Inspector / (soon) the agent
-              │  MCP (stdio)
-              ▼
+ Web chat (React)                 Claude Desktop / MCP Inspector
+      │ POST /chat (UI message stream)        │ MCP (stdio)
+      ▼                                       │
+ apps/agent ── Vercel AI SDK ── LLM (Anthropic | OpenAI)
+      │ MCP (in-memory transport)             │
+      ▼                                       ▼
  packages/mcp-server ── ScheduleProvider ──► HttpScheduleProvider
-                                                  │  HTTP
+                                                  │ HTTP
                                                   ▼
                                     apps/api (Fastify) ──► Postgres
 ```
 
 | Path | What it is |
 |---|---|
-| `apps/api` | Fictitious clinic ERP: REST API (Fastify), Drizzle ORM schema, migrations and seed |
-| `packages/mcp-server` | MCP server exposing scheduling tools to any MCP client |
-| `apps/agent`, `apps/dashboard`, `packages/evals` | Placeholders for later milestones |
+| `apps/api` | Fictitious clinic ERP: REST API (Fastify), Drizzle ORM schema, migrations, seed and scheduling rules |
+| `packages/mcp-server` | MCP server exposing the scheduling tools to any MCP client |
+| `apps/agent` | The agent (system prompt, tools, `/chat` streaming endpoint) and the web chat in `web/` |
+| `apps/dashboard`, `packages/evals` | Placeholders for later milestones |
+
+**One set of tools, two clients.** The agent talks to the same MCP server Claude Desktop uses, over an in-memory
+MCP transport (same protocol, no extra process).
 
 **Adapter pattern.** The MCP tools depend only on the `ScheduleProvider` interface
 ([`packages/mcp-server/src/provider.ts`](packages/mcp-server/src/provider.ts)). The fictitious API is the first
 implementation. To plug in a real clinic ERP (or Google Calendar), implement `ScheduleProvider` against it and pass
-it to `createServer()` — the tools don't change.
+it to `createServer()` — the tools and the agent don't change.
+
+**Provider-agnostic LLM.** `LLM_PROVIDER=anthropic|openai` and `LLM_MODEL` pick the model
+(default `claude-sonnet-5-5`).
 
 **Stack:** TypeScript (strict), pnpm workspaces + Turborepo, Fastify, Drizzle ORM + drizzle-kit, Postgres 16,
-zod, `@modelcontextprotocol/sdk`, Vitest.
+zod, `@modelcontextprotocol/sdk`, Vercel AI SDK, React + Vite + Tailwind, Vitest.
 
 ## Running locally
 
-Requirements: Node ≥ 22, pnpm 10, Docker.
+Requirements: Node ≥ 22, pnpm 10, Docker, and an Anthropic or OpenAI API key.
 
 ```bash
 pnpm install
-cp .env.example .env      # optional: defaults already match docker-compose.yml
+cp .env.example .env      # then set ANTHROPIC_API_KEY (or LLM_PROVIDER=openai + OPENAI_API_KEY)
 pnpm db:up                # docker compose up -d --wait (Postgres 16)
 pnpm db:migrate
 pnpm db:seed              # 3 specialties, 5 professionals, 20 patients, 2 weeks of slots
-pnpm dev:api              # http://localhost:3333
+pnpm build                # MCP server + web chat
+pnpm dev:api              # terminal 1 — clinic API on http://localhost:3333
+pnpm dev:agent            # terminal 2 — agent + web chat on http://localhost:3000
 pnpm test                 # API tests reseed the database
 ```
 
-```bash
-curl localhost:3333/health
-curl "localhost:3333/slots?specialty=Cardiologia&date=2026-12-17"
-```
+Open http://localhost:3000 and try *"Quero marcar uma consulta com a dermatologia amanhã. Meu telefone é
+(11) 90000-0001"*. Seeded patients use phones `(11) 90000-0001` to `(11) 90000-0020`; any other number is treated
+as a first visit.
 
-### `GET /slots`
+For hot reload of the web chat, run `pnpm dev:web` too and open http://localhost:5173.
 
-Returns available, future slots, ordered by time (max 100).
+## The agent
 
-| Query param | Example | Notes |
+The system prompt ([`apps/agent/src/prompt.ts`](apps/agent/src/prompt.ts)) is in Brazilian Portuguese and carries
+the current date and time in `America/Sao_Paulo`, so "amanhã" or "quinta que vem" resolve correctly.
+
+Guardrails:
+
+- **No medical advice.** Symptoms, medication and "is this serious?" questions are declined and handed to the staff
+  with `transfer_to_human`; emergencies are pointed to SAMU (192).
+- **Confirm before acting.** The agent summarizes patient, professional, date and time and waits for a clear "yes"
+  before booking, rescheduling or cancelling.
+- **Never invent times.** Slots only come from `find_available_slots`; the API enforces availability anyway
+  (atomic slot claim, `409` on conflicts), and the agent explains the error and offers alternatives.
+- **Minimal data.** Only phone, full name and birth date are asked for.
+
+### Tools
+
+| Tool | Where | What it does |
 |---|---|---|
-| `professionalId` | `3` | optional |
-| `specialty` | `Pediatria` | optional, case-insensitive |
-| `date` | `2026-12-17` | optional, local date in `America/Sao_Paulo` |
+| `find_available_slots` | MCP | Open slots by professional, specialty and/or date |
+| `search_patient` | MCP | Patient by phone or name, with upcoming appointments |
+| `book_appointment` | MCP | Books for a registered patient, or registers a first-time patient (`newPatient`) |
+| `reschedule_appointment` | MCP | Moves to another slot and releases the old one, in one transaction |
+| `cancel_appointment` | MCP | Cancels and releases the slot |
+| `confirm_appointment` | MCP | Confirms attendance |
+| `transfer_to_human` | agent | Hands off to staff (logged for now; real handoff comes with WhatsApp) |
 
-Invalid parameters return `400` with the offending fields.
+## Clinic API
 
-## Using the MCP server
+| Endpoint | Notes |
+|---|---|
+| `GET /health` | Database ping |
+| `GET /slots?professionalId=&specialty=&date=` | Available future slots; `date` is a local date in `America/Sao_Paulo` |
+| `GET /patients?phone=&name=` | Phone in any common format; partial, case-insensitive name |
+| `POST /appointments` | `{ slotId, patientId }` or `{ slotId, patient: { name, phone, birthDate } }` |
+| `POST /appointments/:id/reschedule` | `{ slotId }` |
+| `POST /appointments/:id/cancel` | |
+| `POST /appointments/:id/confirm` | Only `scheduled` or `rescheduled` appointments |
 
-Build it once:
+Errors use `{ error, message }` with `400` (invalid input), `404` (unknown patient or appointment) and `409`
+(`slot_unavailable`, `invalid_status`, `appointment_in_past`, `same_slot`).
 
-```bash
-pnpm build
-```
+## Using the MCP server in Claude Desktop
 
-### MCP Inspector
-
-With the API running:
-
-```bash
-pnpm --filter @clinic-agent/mcp-server inspect
-```
-
-Then **List Tools** → `find_available_slots` → **Run Tool**.
-
-### Claude Desktop
-
-Add to `claude_desktop_config.json` (Settings → Developer → Edit Config), using the absolute path to your clone:
+Build it once with `pnpm build`, then add to `claude_desktop_config.json` (Settings → Developer → Edit Config),
+using the absolute path to your clone:
 
 ```json
 {
@@ -103,26 +129,26 @@ Add to `claude_desktop_config.json` (Settings → Developer → Edit Config), us
 On Windows use a path like `C:\\path\\to\\clinic-agent\\packages\\mcp-server\\dist\\index.js`.
 Restart Claude Desktop and ask: *"Quais horários tem com a pediatria amanhã?"*
 
-### Tools
-
-| Tool | Status |
-|---|---|
-| `find_available_slots` | ✅ |
-| `search_patient`, `book_appointment`, `reschedule_appointment`, `cancel_appointment`, `confirm_appointment` | Milestone 2 |
+To inspect the tools directly: `pnpm --filter @clinic-agent/mcp-server inspect` (with the API running).
 
 ## Roadmap
 
 - [x] **Milestone 1** — monorepo, Postgres in Docker, schema + seed, `GET /slots`, MCP `find_available_slots`
 - [ ] **Milestone 2** — agent + web chat with the full booking flow
 - [ ] **Milestone 3** — proactive D-1 confirmation job + WhatsApp adapter (Evolution API)
-- [ ] **Milestone 4** — dashboard, evals in GitHub Actions, deploy, demo GIF
+- [ ] **Milestone 4** — dashboard (conversations, cost per conversation), evals in GitHub Actions, deploy, demo GIF
 - [ ] **v2** — voice, multi-clinic, follow-up reminders, Google Calendar adapter
 
 ## LGPD considerations
 
 This project only ever handles fictitious data. A production deployment would process health data, which is
-*sensitive personal data* under LGPD (Art. 11); this section will document the required safeguards as the
-agent and channels are built.
+*sensitive personal data* under LGPD (Art. 11). Choices already made with that in mind:
+
+- The agent asks only for the data scheduling needs (phone, name, birth date) and never for CPF or address.
+- The web chat self-hosts its font instead of loading it from a third-party CDN, so no patient IP leaks to it.
+- Conversations are not stored yet; when they are (Milestone 4), retention and access rules will be documented here.
+- Conversation content is sent to the configured LLM provider; a real deployment needs a data processing agreement
+  with it and a privacy notice for patients.
 
 ## License
 
