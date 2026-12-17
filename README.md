@@ -9,6 +9,10 @@ appointments through conversation (web chat → WhatsApp → voice), using its o
 > Status: **Milestone 4** — web chat, WhatsApp, D-1 reminders, a staff dashboard with cost per conversation, LLM evals
 > in GitHub Actions and a one-container deploy. To build something similar, see [Reusing it](#reusing-it).
 
+**[▶ Live demo](https://clinic-agent-gvjh.onrender.com)** — web chat and WhatsApp simulator, fictitious data. Test
+patient: phone `(11) 90000-0001`, born `01/01/1960`. It runs on a free instance that sleeps when idle, so the first
+visit can take about a minute and a half.
+
 ![A patient books a dermatology appointment in the web chat, confirms the summary card, and the staff dashboard shows the D-1 confirmation rate](docs/demo.gif)
 
 All data is 100% fictitious. No real clinic, ERP or patient is involved.
@@ -170,7 +174,7 @@ with the provider key stored as a repository secret. LLM answers vary, so the ga
 
 ## Deploy your own copy (optional)
 
-There is no hosted demo: run it locally, or put your own copy online.
+The [live demo](https://clinic-agent-gvjh.onrender.com) runs this setup. To run your own copy:
 
 One Docker image runs the API (internal) and the agent ([`Dockerfile`](Dockerfile)), and
 [`render.yaml`](render.yaml) describes the service.
