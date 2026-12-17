@@ -111,7 +111,10 @@ export function buildApp(deps: AgentDeps, whatsapp?: WhatsAppRoutes, admin?: Adm
       return { messages: sim.thread(body.data.phone) };
     });
     // Demo shortcut: sends tomorrow's reminders now instead of waiting for the daily run.
-    app.post('/simulator/reminders', async () => ({ sent: await whatsapp.runReminders() }));
+    app.post('/simulator/reminders', async (req, reply) => {
+      if (overLimit(req, reply)) return reply;
+      return { sent: await whatsapp.runReminders() };
+    });
   }
 
   const secret = whatsapp?.webhookSecret;

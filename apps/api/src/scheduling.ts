@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, ilike, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, ilike, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Db } from './db/client.js';
 import {
   appointments,
@@ -23,6 +23,16 @@ export class ApiError extends Error {
 }
 
 const ACTIVE = ['scheduled', 'confirmed', 'rescheduled'] as const;
+
+/**
+ * No D-1 reminder for the appointment's current date yet: none sent, or the one sent was for the date it had before
+ * a reschedule (rescheduling updates `updatedAt`, so that reminder is older than the change).
+ */
+const reminderPending = () =>
+  or(
+    isNull(appointments.reminderSentAt),
+    and(eq(appointments.status, 'rescheduled'), lt(appointments.reminderSentAt, appointments.updatedAt)),
+  );
 
 /** Digits only, with Brazil's country code added to local numbers ("(11) 90000-0001" -> "5511900000001"). */
 export function normalizePhone(phone: string): string {
@@ -209,7 +219,7 @@ export async function confirmAppointment(db: Db, id: number) {
 
 /**
  * Appointments on `date` (clinic time zone) that still need the D-1 reminder: not yet confirmed, canceled or
- * reminded. Includes the patient's phone, which the reminder is sent to.
+ * reminded (a reminder for the date before a reschedule doesn't count). Includes the patient's phone, which the reminder is sent to.
  */
 export async function dueReminders(db: Db, date: string, timeZone: string) {
   const dayStart = sql`(${date}::date)::timestamp at time zone ${timeZone}`;
@@ -217,7 +227,7 @@ export async function dueReminders(db: Db, date: string, timeZone: string) {
     .where(
       and(
         inArray(appointments.status, ['scheduled', 'rescheduled']),
-        isNull(appointments.reminderSentAt),
+        reminderPending(),
         gte(scheduleSlots.startsAt, dayStart),
         lt(scheduleSlots.startsAt, sql`${dayStart} + interval '1 day'`),
         gt(scheduleSlots.startsAt, sql`now()`),
@@ -241,7 +251,7 @@ export async function claimReminder(db: Db, id: number) {
   const [row] = await db
     .update(appointments)
     .set({ reminderSentAt: new Date() })
-    .where(and(eq(appointments.id, id), isNull(appointments.reminderSentAt)))
+    .where(and(eq(appointments.id, id), reminderPending()))
     .returning({ id: appointments.id });
   if (!row) {
     await getAppointment(db, id); // 404 if it doesn't exist

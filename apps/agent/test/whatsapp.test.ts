@@ -5,7 +5,7 @@ import { connectClinicTools } from '../src/agent.js';
 import { buildApp } from '../src/app.js';
 import { EvolutionChannel, SimulatorChannel } from '../src/channels.js';
 import { createMemoryConversationStore, type TurnRecord } from '../src/conversations.js';
-import { reminderText, sendDueReminders, tomorrow } from '../src/reminders.js';
+import { reminderText, reminderWindowOpen, sendDueReminders, tomorrow } from '../src/reminders.js';
 import { CHANNEL, handleWhatsAppMessage, isYes, pendingApprovals, type WhatsAppDeps } from '../src/whatsapp.js';
 
 const LUCAS = '5511900000001';
@@ -202,6 +202,29 @@ describe('D-1 reminders', () => {
     const next = scriptedModel([text('Certo!')]);
     await handleWhatsAppMessage({ model: next, clinicTools: clinic.tools, approvalSecret: 's', channel, store }, { from: LUCAS, text: 'sim' });
     expect(next.doGenerateCalls[0]?.toolChoice).not.toEqual({ type: 'tool', toolName: 'confirm_appointment' });
+  });
+});
+
+describe('reminder schedule and delivery', () => {
+  it('runs between the start and end hours, at most every 10 minutes', () => {
+    const at = (iso: string) => new Date(iso);
+    expect(reminderWindowOpen(at('2026-12-17T11:59:00Z'), tz, 9, 20, 0)).toBe(false); // 08:59 in São Paulo
+    expect(reminderWindowOpen(at('2026-12-17T12:00:00Z'), tz, 9, 20, 0)).toBe(true); // 09:00
+    const ranAt = at('2026-12-17T15:00:00Z').getTime();
+    expect(reminderWindowOpen(at('2026-12-17T15:05:00Z'), tz, 9, 20, ranAt)).toBe(false);
+    expect(reminderWindowOpen(at('2026-12-17T15:10:00Z'), tz, 9, 20, ranAt)).toBe(true); // a late booking gets reminded
+    expect(reminderWindowOpen(at('2026-12-17T23:30:00Z'), tz, 9, 20, 0)).toBe(false); // 20:30, too late to message
+  });
+
+  it('neither claims nor counts a reminder the channel cannot deliver', async () => {
+    const source = {
+      dueReminders: async () => [{ ...appointment, patient: { id: 1, name: 'Lucas Almeida', phone: `+${LUCAS}` } }],
+      claimReminder: vi.fn(async () => appointment),
+    };
+    const channel = Object.assign(new SimulatorChannel(), { canSend: () => false });
+    const sent = await sendDueReminders({ source, channel, store: createMemoryConversationStore(), timeZone: tz }, new Date('2026-12-17T12:00:00Z'));
+    expect(sent).toBe(0);
+    expect(source.claimReminder).not.toHaveBeenCalled();
   });
 });
 

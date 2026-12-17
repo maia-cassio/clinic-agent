@@ -42,6 +42,17 @@ describe('D-1 reminders', () => {
     expect(await dueIds(date)).not.toContain(booked.id);
   });
 
+  it('reminds again after a reschedule, since the first reminder was for the old date', async () => {
+    const [first, later] = [slots[3]!, slots.find((s) => clinicDate(s.startsAt) !== clinicDate(slots[3]!.startsAt))!];
+    const booked = (await call('POST', '/appointments', { slotId: first.id, patientId: 5 })).body;
+    expect((await call('POST', `/appointments/${booked.id}/reminder`)).status).toBe(200);
+
+    await call('POST', `/appointments/${booked.id}/reschedule`, { slotId: later.id });
+    expect(await dueIds(clinicDate(later.startsAt))).toContain(booked.id);
+    expect((await call('POST', `/appointments/${booked.id}/reminder`)).status).toBe(200);
+    expect((await call('POST', `/appointments/${booked.id}/reminder`)).status).toBe(409);
+  });
+
   it('skips confirmed and canceled appointments', async () => {
     const [a, b] = [slots[1]!, slots[2]!];
     const confirmed = (await call('POST', '/appointments', { slotId: a.id, patientId: 2 })).body;

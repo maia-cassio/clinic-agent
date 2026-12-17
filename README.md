@@ -95,10 +95,13 @@ agent answers as it would on WhatsApp. *Enviar lembretes de amanhã* runs the re
 ### D-1 reminders
 
 Every day from `REMINDER_HOUR` (09:00 by default, clinic time) the agent asks the API for tomorrow's appointments that
-are still `scheduled` or `rescheduled` and messages each patient. Each reminder is claimed in the API first
-(`POST /appointments/:id/reminder`, `409` if already sent), so restarts or a second agent instance never send it
-twice. The reminder becomes part of the conversation: a "sim" confirms the appointment, and "preciso remarcar" starts a
-reschedule.
+are still `scheduled` or `rescheduled` and messages each patient. It checks again every 10 minutes until
+`REMINDER_UNTIL_HOUR` (20:00), so an appointment booked for tomorrow in the afternoon is reminded too. Each reminder is
+claimed in the API first (`POST /appointments/:id/reminder`, `409` if already sent), so restarts or a second agent
+instance never send it twice; a reschedule to another date makes the appointment due again. A number the channel can't
+message (outside `WHATSAPP_ALLOWED_NUMBERS`) is skipped without being claimed, so it doesn't count as unanswered in the
+dashboard. The reminder becomes part of the conversation: a reply of just "sim" (or "ok", "pode confirmar"...)
+confirms the appointment, while "pode remarcar pra sexta?" or "sábado é melhor" goes to the model as a normal message.
 
 ### Real WhatsApp with Evolution API
 

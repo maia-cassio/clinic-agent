@@ -38,6 +38,8 @@ export function reminderText(a: DueReminder, timeZone: string) {
 export async function sendDueReminders(deps: ReminderDeps, now = new Date()) {
   let sent = 0;
   for (const appointment of await deps.source.dueReminders(tomorrow(now, deps.timeZone))) {
+    // Not claimed either, so the dashboard doesn't count a reminder nobody received as unanswered.
+    if (deps.channel.canSend?.(appointment.patient.phone) === false) continue;
     try {
       await deps.source.claimReminder(appointment.id);
     } catch (err) {
@@ -65,23 +67,38 @@ export async function sendDueReminders(deps: ReminderDeps, now = new Date()) {
   return sent;
 }
 
+const RERUN_MS = 10 * 60_000;
+
+/** Whether the reminder job should run now: between `from` and `until` (clinic hours), at most every `RERUN_MS`. */
+export function reminderWindowOpen(now: Date, timeZone: string, from: number, until: number, lastRunAt: number) {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(now));
+  return hour >= from && hour < until && now.getTime() - lastRunAt >= RERUN_MS;
+}
+
 /**
- * Once a day, at or after `hour` (clinic time): sends reminders and purges conversations past the retention window.
- * Checks every minute, so a restart after that hour still runs that day; the API claim keeps it idempotent.
+ * From `hour` until `untilHour` (clinic time), every 10 minutes: sends the D-1 reminders still due, so an appointment
+ * booked for tomorrow after the first run is reminded too (the API claim keeps it to one reminder each). Once a day it
+ * also purges conversations past the retention window.
  */
-export function startDailyJobs(deps: ReminderDeps & { hour: number; retentionDays: number }) {
-  let lastRun = '';
+export function startDailyJobs(deps: ReminderDeps & { hour: number; untilHour?: number; retentionDays: number }) {
+  let lastReminders = 0;
+  let lastPurge = '';
   const tick = async () => {
     const now = new Date();
-    const today = isoDay(now, deps.timeZone);
-    const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: deps.timeZone, hour: '2-digit', hourCycle: 'h23' }).format(now));
-    if (today === lastRun || hour < deps.hour) return;
-    lastRun = today;
     try {
-      console.info(`[reminders] sent ${await sendDueReminders(deps, now)} D-1 reminders`);
-      console.info(`[retention] deleted ${await deps.store.purgeOlderThan(deps.retentionDays)} idle conversations`);
+      if (reminderWindowOpen(now, deps.timeZone, deps.hour, deps.untilHour ?? 20, lastReminders)) {
+        lastReminders = now.getTime();
+        const sent = await sendDueReminders(deps, now);
+        if (sent) console.info(`[reminders] sent ${sent} D-1 reminders`);
+      }
+      const today = isoDay(now, deps.timeZone);
+      if (today !== lastPurge) {
+        lastPurge = today;
+        console.info(`[retention] deleted ${await deps.store.purgeOlderThan(deps.retentionDays)} idle conversations`);
+      }
     } catch (err) {
-      lastRun = ''; // try again next minute
+      lastReminders = 0; // try again next minute
+      lastPurge = '';
       console.error('[reminders] run failed', err);
     }
   };

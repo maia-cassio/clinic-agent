@@ -31,6 +31,8 @@ export const env = {
   /** Empty = no dashboard. */
   dashboardPassword: process.env.DASHBOARD_PASSWORD ?? '',
   reminderHour: Number(process.env.REMINDER_HOUR ?? 9),
+  /** Reminders still due are sent until this hour (exclusive), so late bookings for tomorrow get one too. */
+  reminderUntilHour: Number(process.env.REMINDER_UNTIL_HOUR ?? 20),
   retentionDays: Number(process.env.CONVERSATION_RETENTION_DAYS ?? 30),
   whatsapp: {
     channel,
