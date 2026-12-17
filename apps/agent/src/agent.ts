@@ -6,6 +6,7 @@ import { createServer, type ScheduleProvider } from '@clinic-agent/mcp-server';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { convertToModelMessages, isStepCount, streamText, tool, type LanguageModel, type UIMessage } from 'ai';
 import { z } from 'zod';
+import { clinicToolApproval } from './approval.js';
 import { env } from './env.js';
 import { buildInstructions } from './prompt.js';
 
@@ -54,12 +55,31 @@ export interface AgentDeps {
 const MAX_STEPS = 8; // enough for identify -> find slots -> book in one turn, with room for a retry
 
 export async function respond(deps: AgentDeps, messages: UIMessage[], abortSignal?: AbortSignal) {
+  // Structured tool outputs (slots, patients, appointments) the approval guardrail can check against: those in the
+  // UI history plus those produced in this request. Model messages only carry the text version of MCP results.
+  // The history comes from the client, so this guards against model mistakes; the API still enforces availability.
+  const observed: unknown[] = [messages];
+  const clinicTools = { ...deps.clinicTools };
+  for (const [name, t] of Object.entries(clinicTools)) {
+    const execute = t.execute!;
+    clinicTools[name] = {
+      ...t,
+      execute: async (...args: Parameters<typeof execute>) => {
+        const output = await execute(...args);
+        observed.push(output);
+        return output;
+      },
+    } as typeof t;
+  }
+
   return streamText({
     model: deps.model,
     instructions: buildInstructions({ now: deps.now?.() ?? new Date(), timeZone: env.timeZone, clinicName: env.clinicName }),
     messages: await convertToModelMessages(messages),
-    tools: { ...deps.clinicTools, transfer_to_human: transferToHuman },
+    tools: { ...clinicTools, transfer_to_human: transferToHuman },
     stopWhen: isStepCount(MAX_STEPS),
+    toolApproval: ({ toolCall }) =>
+      clinicToolApproval(toolCall.toolName, toolCall.input as Record<string, unknown>, observed, env.timeZone),
     providerOptions: { anthropic: { effort: 'medium' } },
     abortSignal,
   });

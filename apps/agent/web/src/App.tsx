@@ -1,8 +1,9 @@
 import { useChat } from '@ai-sdk/react';
-import { DefaultChatTransport, type UIMessage } from 'ai';
+import { DefaultChatTransport, lastAssistantMessageIsCompleteWithApprovalResponses, type UIMessage } from 'ai';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 type Part = UIMessage['parts'][number];
+type Approve = (response: { id: string; approved: boolean }) => void;
 
 interface Appointment {
   id: number;
@@ -35,9 +36,12 @@ const TICKET_TITLE: Record<Appointment['status'], string> = {
 const SUGGESTIONS = ['Quero marcar uma consulta', 'Preciso remarcar minha consulta', 'Quero confirmar minha consulta'];
 
 export function App() {
-  const { messages, sendMessage, status, error } = useChat({
+  const { messages, sendMessage, status, error, addToolApprovalResponse } = useChat({
     transport: new DefaultChatTransport({ api: '/chat' }),
+    // After the patient answers a confirmation card, continue the turn automatically.
+    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
   });
+  const approve: Approve = (r) => void addToolApprovalResponse(r);
   const [input, setInput] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
   const busy = status === 'submitted' || status === 'streaming';
@@ -74,7 +78,7 @@ export function App() {
             {messages.map((m) => (
               <li key={m.id} className={m.role === 'user' ? 'flex flex-col items-end' : 'flex flex-col items-start gap-2'}>
                 {m.parts.map((part, i) => (
-                  <MessagePart key={i} part={part} fromPatient={m.role === 'user'} />
+                  <MessagePart key={i} part={part} fromPatient={m.role === 'user'} approve={approve} />
                 ))}
               </li>
             ))}
@@ -139,7 +143,7 @@ function Welcome({ onPick }: { onPick: (text: string) => void }) {
   );
 }
 
-function MessagePart({ part, fromPatient }: { part: Part; fromPatient: boolean }) {
+function MessagePart({ part, fromPatient, approve }: { part: Part; fromPatient: boolean; approve: Approve }) {
   if (part.type === 'text') {
     if (!part.text.trim()) return null;
     return (
@@ -164,6 +168,9 @@ function MessagePart({ part, fromPatient }: { part: Part; fromPatient: boolean }
   }
 
   if (part.type === 'dynamic-tool') {
+    if (part.state === 'approval-requested' && !part.approval.isAutomatic) {
+      return <Confirmation text={part.approval.requestReason ?? 'Confirmar esta alteração?'} onAnswer={(approved) => approve({ id: part.approval.id, approved })} />;
+    }
     if (part.state === 'input-streaming' || part.state === 'input-available') {
       return <Activity label={TOOL_ACTIVITY[part.toolName] ?? 'Consultando a agenda'} />;
     }
@@ -173,6 +180,32 @@ function MessagePart({ part, fromPatient }: { part: Part; fromPatient: boolean }
     }
   }
   return null;
+}
+
+/** Shown before any change to the schedule; nothing is booked, moved or canceled until the patient confirms. */
+function Confirmation({ text, onAnswer }: { text: string; onAnswer: (approved: boolean) => void }) {
+  return (
+    <div role="group" aria-label="Confirmação" className="w-full max-w-sm rounded-xl border-2 border-ink bg-white px-4 py-3">
+      <p className="font-bold">Confere os dados?</p>
+      <p className="mt-1">{text}</p>
+      <div className="mt-3 flex gap-2">
+        <button
+          type="button"
+          onClick={() => onAnswer(true)}
+          className="rounded-full bg-ink px-5 py-2 font-bold text-white focus-visible:ring-2 focus-visible:ring-sun focus-visible:outline-none"
+        >
+          Confirmar
+        </button>
+        <button
+          type="button"
+          onClick={() => onAnswer(false)}
+          className="rounded-full border border-ink/30 px-5 py-2 hover:border-ink focus-visible:ring-2 focus-visible:ring-ink/30 focus-visible:outline-none"
+        >
+          Voltar
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function Activity({ label }: { label: string }) {

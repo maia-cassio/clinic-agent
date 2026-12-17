@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { simulateReadableStream, type UIMessage } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
-import type { Patient, ScheduleProvider } from '@clinic-agent/mcp-server';
+import type { Appointment, Patient, ScheduleProvider, Slot } from '@clinic-agent/mcp-server';
 import { connectClinicTools, respond, type AgentDeps } from '../src/agent.js';
 import { buildApp } from '../src/app.js';
+import { clinicToolApproval } from '../src/approval.js';
 import { buildInstructions } from '../src/prompt.js';
 
 const usage = {
@@ -39,8 +40,16 @@ const patient: Patient = {
   insurancePlan: null,
   upcomingAppointments: [],
 };
+const slot: Slot = {
+  id: 42,
+  startsAt: '2026-12-18T12:00:00.000Z', // sex., 18/12 09:00 in São Paulo
+  endsAt: '2026-12-18T12:30:00.000Z',
+  professional: { id: 3, name: 'Dra. Carla Mendes' },
+  specialty: 'Dermatologia',
+};
+const appointment: Appointment = { ...slot, id: 7, slotId: 42, status: 'scheduled', patient: { id: 1, name: 'Lucas Almeida' } };
 const provider: ScheduleProvider = {
-  findAvailableSlots: vi.fn(async () => []),
+  findAvailableSlots: vi.fn(async () => [slot]),
   searchPatients: vi.fn(async () => [patient]),
   bookAppointment: vi.fn(),
   rescheduleAppointment: vi.fn(),
@@ -128,5 +137,58 @@ describe('POST /chat', () => {
   it('refuses very long conversations', async () => {
     const messages = Array.from({ length: 61 }, (_, i) => userMessage(`msg ${i}`));
     expect((await app.inject({ method: 'POST', url: '/chat', payload: { messages } })).statusCode).toBe(413);
+  });
+});
+
+describe('schedule changes need the patient\'s confirmation', () => {
+  const find = toolCallStep('find_available_slots', { specialty: 'Dermatologia' });
+  const search = toolCallStep('search_patient', { phone: '11900000001' });
+
+  it('pauses a booking for approval, with a readable summary, without booking', async () => {
+    const model = scriptedModel([search, find, toolCallStep('book_appointment', { slotId: 42, patientId: 1 }), textStep('unused')]);
+    const result = await respond({ model, clinicTools: clinic.tools }, [userMessage('Quero às 9h')]);
+    const content = await result.content;
+    const request = content.find((p) => p.type === 'tool-approval-request' && !p.isAutomatic) as { reason?: string } | undefined;
+    expect(request).toBeDefined();
+    expect(request!.reason).toBe('Agendar Dermatologia com Dra. Carla Mendes em sex., 18/12 às 09:00, para Lucas Almeida.');
+    expect(provider.bookAppointment).not.toHaveBeenCalled();
+  });
+
+  it('denies booking a slot the tools never returned, so the agent cannot invent times', async () => {
+    const model = scriptedModel([search, toolCallStep('book_appointment', { slotId: 999, patientId: 1 }), textStep('Vou buscar os horários.')]);
+    const result = await respond({ model, clinicTools: clinic.tools }, [userMessage('Marca amanhã 9h')]);
+    expect(await result.text).toBe('Vou buscar os horários.');
+    // Denied automatically: no confirmation card reaches the patient.
+    expect((await result.content).some((p) => p.type === 'tool-approval-request' && !p.isAutomatic)).toBe(false);
+    expect(provider.bookAppointment).not.toHaveBeenCalled();
+  });
+
+  describe('clinicToolApproval', () => {
+    const tz = 'America/Sao_Paulo';
+    const seen = [{ slots: [{ ...slot, id: 50, startsAt: '2026-12-21T13:00:00.000Z' }] }, { patients: [{ ...patient, upcomingAppointments: [appointment] }] }];
+
+    it('lets read-only tools through', () => {
+      expect(clinicToolApproval('find_available_slots', {}, [], tz)).toBeUndefined();
+      expect(clinicToolApproval('confirm_appointment', { appointmentId: 7 }, [], tz)).toBeUndefined();
+    });
+
+    it('summarizes reschedules and cancellations from what was shown', () => {
+      expect(clinicToolApproval('reschedule_appointment', { appointmentId: 7, newSlotId: 50 }, seen, tz)).toEqual({
+        type: 'user-approval',
+        reason: 'Remarcar a consulta de Lucas Almeida com Dra. Carla Mendes de sex., 18/12 às 09:00 para seg., 21/12 às 10:00 com Dra. Carla Mendes.',
+      });
+      expect(clinicToolApproval('cancel_appointment', { appointmentId: 7 }, seen, tz)).toMatchObject({ type: 'user-approval' });
+    });
+
+    it('denies changes to appointments that were never looked up', () => {
+      expect(clinicToolApproval('cancel_appointment', { appointmentId: 8 }, seen, tz)).toMatchObject({ type: 'denied' });
+    });
+
+    it('accepts a first-time patient by name', () => {
+      expect(clinicToolApproval('book_appointment', { slotId: 50, newPatient: { name: 'Ana Nova' } }, seen, tz)).toMatchObject({
+        type: 'user-approval',
+        reason: expect.stringContaining('para Ana Nova'),
+      });
+    });
   });
 });
