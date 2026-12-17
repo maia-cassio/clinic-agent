@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, ilike, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, ilike, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './db/client.js';
 import {
   appointments,
@@ -191,5 +191,48 @@ export async function confirmAppointment(db: Db, id: number) {
     await lockChangeable(tx, id, ['scheduled', 'rescheduled']);
     await tx.update(appointments).set({ status: 'confirmed', updatedAt: new Date() }).where(eq(appointments.id, id));
   });
+  return getAppointment(db, id);
+}
+
+/**
+ * Appointments on `date` (clinic time zone) that still need the D-1 reminder: not yet confirmed, canceled or
+ * reminded. Includes the patient's phone, which the reminder is sent to.
+ */
+export async function dueReminders(db: Db, date: string, timeZone: string) {
+  const dayStart = sql`(${date}::date)::timestamp at time zone ${timeZone}`;
+  const rows = await appointmentView(db)
+    .where(
+      and(
+        inArray(appointments.status, ['scheduled', 'rescheduled']),
+        isNull(appointments.reminderSentAt),
+        gte(scheduleSlots.startsAt, dayStart),
+        lt(scheduleSlots.startsAt, sql`${dayStart} + interval '1 day'`),
+        gt(scheduleSlots.startsAt, sql`now()`),
+      ),
+    )
+    .orderBy(asc(scheduleSlots.startsAt));
+  if (rows.length === 0) return [];
+  const phones = await db
+    .select({ id: patients.id, phone: patients.phone })
+    .from(patients)
+    .where(inArray(patients.id, [...new Set(rows.map((r) => r.patientId))]));
+  const phoneOf = new Map(phones.map((p) => [p.id, p.phone]));
+  return rows.map((r) => {
+    const a = toAppointment(r);
+    return { ...a, patient: { ...a.patient, phone: phoneOf.get(r.patientId)! } };
+  });
+}
+
+/** Marks the reminder as sent; only the first caller wins, so concurrent jobs can't send it twice. */
+export async function claimReminder(db: Db, id: number) {
+  const [row] = await db
+    .update(appointments)
+    .set({ reminderSentAt: new Date() })
+    .where(and(eq(appointments.id, id), isNull(appointments.reminderSentAt)))
+    .returning({ id: appointments.id });
+  if (!row) {
+    await getAppointment(db, id); // 404 if it doesn't exist
+    throw new ApiError(409, 'reminder_already_sent', 'The reminder for this appointment was already sent');
+  }
   return getAppointment(db, id);
 }

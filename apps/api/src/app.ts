@@ -8,7 +8,9 @@ import {
   ApiError,
   bookAppointment,
   cancelAppointment,
+  claimReminder,
   confirmAppointment,
+  dueReminders,
   rescheduleAppointment,
   searchPatients,
 } from './scheduling.js';
@@ -114,6 +116,11 @@ export function buildApp(db: Db) {
   );
   app.post('/appointments/:id/cancel', async (req) => cancelAppointment(db, idParam.parse(req.params).id));
   app.post('/appointments/:id/confirm', async (req) => confirmAppointment(db, idParam.parse(req.params).id));
+
+  app.get('/reminders/due', async (req) => ({
+    appointments: await dueReminders(db, z.object({ date: isoDate }).parse(req.query).date, env.timeZone),
+  }));
+  app.post('/appointments/:id/reminder', async (req) => claimReminder(db, idParam.parse(req.params).id));
 
   return app;
 }

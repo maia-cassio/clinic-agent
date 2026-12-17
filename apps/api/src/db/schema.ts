@@ -79,6 +79,8 @@ export const appointments = pgTable(
     status: appointmentStatus().notNull().default('scheduled'),
     createdAt: createdAt(),
     updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** When the D-1 reminder went out; null until then. Claimed atomically so a reminder is sent once. */
+    reminderSentAt: timestamp({ withTimezone: true }),
   },
   (t) => [index().on(t.patientId), index().on(t.slotId)],
 );
