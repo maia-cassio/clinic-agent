@@ -83,7 +83,7 @@ export function App() {
         )}
         {error && (
           <p role="alert" className="mt-4 rounded-lg border border-mist bg-white px-4 py-3 text-sm">
-            Não foi possível falar com a assistente agora. Verifique sua conexão e envie a mensagem de novo.
+            A assistente está indisponível no momento. Envie a mensagem de novo em alguns instantes.
           </p>
         )}
         <div ref={endRef} />
