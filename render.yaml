@@ -1,0 +1,27 @@
+# Render Blueprint for the public demo (free plan). Postgres comes from Neon: paste its connection string as
+# DATABASE_URL. Values marked sync: false are asked for when you create the Blueprint.
+services:
+  - type: web
+    name: clinic-agent
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_GENERATIVE_AI_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: google
+      - key: DASHBOARD_PASSWORD
+        generateValue: true
+      - key: TOOL_APPROVAL_SECRET
+        generateValue: true
+      - key: SEED_ON_START
+        value: 'true'
+      - key: TRUST_PROXY
+        value: 'true'
+      - key: RATE_LIMIT_PER_IP
+        value: '20'
+      - key: DAILY_MESSAGE_LIMIT
+        value: '300'
